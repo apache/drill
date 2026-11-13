@@ -489,9 +489,28 @@ public class TestDriftMonitor extends ClusterTest {
     DriftSeries s = series(m);
     assertEquals(2, s.points.size());
     assertNull(s.points.get(1).psi);
-    assertNotNull("a point always says what state it recorded", s.points.get(1).state);
+    // The point reports the check, not the model: this check measured nothing.
+    assertEquals(DriftSeries.NOT_MEASURED, s.points.get(1).state);
     assertTrue("the series must say why: " + s.points.get(1).detail,
         s.points.get(1).detail.contains("no rows"));
+  }
+
+  @Test
+  public void anEmptyResultDoesNotFileItselfUnderTheCarriedForwardState() throws Exception {
+    // A model already failing for another reason: the no-rows point must not be filed
+    // under that reason, or "returned no rows" becomes the account of a schema change.
+    ModelRegistration m = register(null);
+    m.healthState = ModelRegistration.HealthState.SCHEMA_CHANGED;
+    stores().models().put(m.id, m);
+    queries.results.put(SCORING_SQL, new ArrayList<>());
+
+    ModelRegistration after = monitor.check(m);
+
+    assertEquals("the model's own state still stands",
+        ModelRegistration.HealthState.SCHEMA_CHANGED, after.healthState);
+    DriftSeries s = series(m);
+    assertEquals(DriftSeries.NOT_MEASURED,
+        s.points.get(s.points.size() - 1).state);
   }
 
   @Test

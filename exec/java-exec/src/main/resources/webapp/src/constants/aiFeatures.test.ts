@@ -23,4 +23,19 @@ describe('FEATURE_LABEL', () => {
     expect(featureLabel('sql_lab_chat')).toBe('SQL Lab chat');
     expect(featureLabel('something_new')).toBe('something_new');
   });
+
+  it('labels every server-emitted slug, so each is selectable in the filter', () => {
+    // The dashboard builds its feature filter from Object.entries(FEATURE_LABEL), so a
+    // server slug missing here shows raw in the table and cannot be filtered on.
+    for (const slug of [
+      'config_test',
+      'transpile',
+      'workflow_ai_summary',
+      'failure_diagnosis',
+      'prospector_chat',
+    ]) {
+      expect(featureLabel(slug)).not.toBe(slug);
+    }
+    expect(featureLabel('failure_diagnosis')).toBe('Failure diagnosis');
+  });
 });

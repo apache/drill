@@ -79,6 +79,7 @@ public class TestDiagnosisResources extends ClusterTest {
     private final List<String> users = new ArrayList<>();
     private boolean sendData = true;
     private Exception failure;
+    private RuntimeException sharingFailure;
 
     @Override
     public void executeStatements(List<String> sql, String userName, int timeoutSeconds) {
@@ -109,6 +110,9 @@ public class TestDiagnosisResources extends ClusterTest {
 
     @Override
     public boolean sendDataToAi() {
+      if (sharingFailure != null) {
+        throw sharingFailure;
+      }
       return sendData;
     }
 
@@ -377,6 +381,47 @@ public class TestDiagnosisResources extends ClusterTest {
   }
 
   @Test
+  public void aBrokenConfigStoreStillAnswers() {
+    // sendDataToAi() reads the AI config store, which can throw. That must withhold and
+    // answer, not become a 500 on a click-through.
+    services.sharingFailure = new IllegalStateException("Cannot open store");
+    String p = seedProject(ME);
+    String wf = seedFailingWorkflow(p, ERROR);
+    Response answer = endpoint(ME, false, true).diagnose(request("workflow", wf));
+    assertEquals(200, answer.getStatus());
+    assertFalse(services.lastPrompt(), services.lastPrompt().contains(ERROR));
+  }
+
+  @Test
+  public void aNoRowsPointIsNotReadAsTheSchemaChange() {
+    // The newest point says a check measured nothing; the failure the badge marks is
+    // still the schema change, so that is what the diagnosis must be given.
+    String p = seedProject(ME);
+    ModelRegistration m = new ModelRegistration();
+    m.id = UUID.randomUUID().toString();
+    m.projectId = p;
+    m.name = "churn";
+    m.healthState = ModelRegistration.HealthState.SCHEMA_CHANGED;
+    modelStores().models().put(m.id, m);
+    DriftSeries series = new DriftSeries(m.id);
+    DriftSeries.Point changed = new DriftSeries.Point();
+    changed.at = 1L;
+    changed.state = ModelRegistration.HealthState.SCHEMA_CHANGED;
+    changed.detail = "missing feature: tenure_months";
+    series.append(changed);
+    DriftSeries.Point noRows = new DriftSeries.Point();
+    noRows.at = 2L;
+    noRows.state = DriftSeries.NOT_MEASURED;
+    noRows.detail = "The scoring target returned no rows; nothing was profiled";
+    series.append(noRows);
+    modelStores().driftSeries().put(m.id, series);
+
+    diagnoser().diagnose("model", m.id, ME, false);
+    assertTrue(services.lastPrompt(), services.lastPrompt().contains("missing feature: tenure_months"));
+    assertFalse(services.lastPrompt(), services.lastPrompt().contains("no rows"));
+  }
+
+  @Test
   public void endpointAnswersWithHttpStatuses() {
     String p = seedProject(ME);
     String wf = seedFailingWorkflow(p, ERROR);
@@ -411,6 +456,7 @@ public class TestDiagnosisResources extends ClusterTest {
     assertEquals(404, missing.getStatus());
 
     assertEquals(400, endpoint(ME, false, true).diagnose(request("workflow", null)).getStatus());
+    assertEquals(400, endpoint(ME, false, true).diagnose(request("workflow", " ")).getStatus());
     assertEquals(400, endpoint(ME, false, true).diagnose(request("", wf)).getStatus());
     assertEquals(400, endpoint(ME, false, true).diagnose(request("saved-query", wf)).getStatus());
     assertEquals(400, endpoint(ME, false, true).diagnose(null).getStatus());

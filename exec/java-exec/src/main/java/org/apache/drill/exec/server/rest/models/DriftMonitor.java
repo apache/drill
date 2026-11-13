@@ -208,8 +208,11 @@ public class DriftMonitor {
       current.driftPsi = null;
       current.driftByFeature = null;
       stores.models().put(current.id, current);
-      appendPoint(current.id, new DriftSeries.Point(now, null,
-          current.healthState != null ? current.healthState : DriftSeries.NOT_MEASURED,
+      // The point records this check, not the model: nothing was measured, so it says so
+      // and the model's own state is left standing. Filing it under the carried-forward
+      // state would make a reader, or the failure diagnosis, read "no rows" as the
+      // account of a schema change or a missing file it is not.
+      appendPoint(current.id, new DriftSeries.Point(now, null, DriftSeries.NOT_MEASURED,
           "The scoring target returned no rows; nothing was profiled"));
       return current;
     }

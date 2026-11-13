@@ -237,7 +237,17 @@ public class DiagnosisResources {
 
       // Read before the cache is consulted, because it is part of the key: a diagnosis
       // produced while query data could be shared must not be served after it cannot.
-      boolean sendData = services.sendDataToAi();
+      // The read goes to the AI config store, which can throw; a broken store must not
+      // turn a click-through into a 500, and withholding is the safe reading of a
+      // setting Drill could not establish.
+      boolean sendData;
+      try {
+        sendData = services.sendDataToAi();
+      } catch (Exception e) {
+        logger.info("Cannot read the Prospector data-sharing setting, withholding: {}",
+            e.getMessage());
+        sendData = false;
+      }
       String key = cacheKey(kind, id, sendData, failure.errorText);
       synchronized (CACHE) {
         String hit = CACHE.get(key);

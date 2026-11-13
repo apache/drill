@@ -41,6 +41,11 @@ public interface WorkflowServices {
    * rather than lumped under the scheduled summary. Defaults to the 3-arg form, which
    * keeps a services implementation that does not distinguish features working.
    *
+   * <p>This default delegates <em>down</em> to the abstract 3-arg form, so an
+   * implementation must not satisfy that one by calling this default: the two would
+   * recurse until the stack ran out. An implementation that wants per-feature
+   * attribution overrides both, as {@code WorkflowRunner} does.
+   *
    * @param feature the slug the usage event is filed under in /ai-analytics
    */
   default String summarize(String prompt, int maxChars, String user, String feature)
