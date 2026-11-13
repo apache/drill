@@ -80,6 +80,11 @@ measured until the columns line up again. Owner lost access names the `registere
 longer a member of the project, says that is why nothing runs the scoring query any more, and points
 at Re-baseline, which reassigns the registration to the clicking user and puts it back in service.
 
+**The baseline reads as a row count and a time.** The server withholds the baseline's feature
+profiles from every read, because they are the training data's own distribution and a project viewer
+may not be able to select the table behind them, so `baseline.rowCount` and `baseline.capturedAt`
+are all this page has and all it shows.
+
 **Thresholds are annotated per value.** The provenance table prints each of the degraded and
 drifting thresholds with "(shipped default)" or "(overridden)" beside it, because a null threshold
 means "use the default" and one override must not relabel the other's default.

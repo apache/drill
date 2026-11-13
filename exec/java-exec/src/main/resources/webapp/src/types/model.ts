@@ -40,9 +40,15 @@ export interface FeatureProfile {
   categories?: Record<string, number> | null;
 }
 
-/** The reference distribution drift is measured against. */
+/**
+ * The reference distribution drift is measured against. The server withholds `features`
+ * from every read: the profiles are the training data's own distribution, down to each
+ * categorical feature's literal values and each numeric feature's range, and a project
+ * reader may not be able to select the table they came from. The row count and the
+ * capture time are what the detail panel shows.
+ */
 export interface Baseline {
-  features: Record<string, FeatureProfile>;
+  features?: Record<string, FeatureProfile> | null;
   rowCount: number;
   capturedAt: number;
 }

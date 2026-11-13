@@ -385,14 +385,31 @@ public class ModelResources {
   }
 
   /**
-   * The copy handed back to a caller. A model file that no longer resolves reports
-   * {@code file-missing} here and only here: the stored state is left as it was, so a
+   * The copy handed back to a caller.
+   *
+   * <p>A model file that no longer resolves reports {@code file-missing} over whatever
+   * the record says, so the Models tab says so the moment the file goes. A drift check
+   * writes the same state into the store, which is how the project health badge and the
+   * diagnosis endpoint see it; this overlay is on top of that, not instead of it, and a
    * file that comes back goes on reporting what monitoring last measured.
+   *
+   * <p>The baseline's feature profiles are withheld. A baseline carries each categorical
+   * feature's literal top-50 values and each numeric feature's real minimum and maximum,
+   * derived from a training query a project <em>writer</em> supplied and ran with their
+   * own access; handing that to every project reader profiles a table a viewer may not be
+   * able to select from. The row count and the capture time are kept, which is all the
+   * detail panel shows, and it keeps up to ~100&nbsp;KB per model out of a list response.
+   * Nothing is lost by it: {@code PUT} ignores a request's baseline and builds from the
+   * stored copy, so a client has nothing to send back.
    */
   private ModelRegistration view(ModelRegistration registration) {
     ModelRegistration copy = registration.copy();
     if (!modelFileExists(registration.modelPath)) {
       copy.healthState = ModelRegistration.HealthState.FILE_MISSING;
+    }
+    if (copy.baseline != null) {
+      // A fresh holder: copy() shares the stored Baseline, which the comparison needs.
+      copy.baseline = new Baseline(null, copy.baseline.rowCount, copy.baseline.capturedAt);
     }
     return copy;
   }

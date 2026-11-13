@@ -177,6 +177,15 @@ Project access is the project role model: owner and `sharedWith` members write, 
 project that is missing or in the trash answers 404 for every model endpoint, so trashing a project
 takes its models out of reach without destroying anything.
 
+Every read hands back the registration with the baseline's `features` withheld: `rowCount` and
+`capturedAt` only. The profiles are the training data's own distribution, down to each categorical
+feature's fifty retained literal values and each numeric feature's real minimum and maximum, and
+they come from a query a project *writer* supplied and ran under their own impersonated access. A
+project *viewer* who cannot select that table would otherwise read a profile of it straight out of
+`GET /models`. Nothing needs them on the client: the Models tab shows the row count and the capture
+time, and `PUT` ignores a request body's baseline and builds from the stored copy, so there is
+nothing for a client to send back. It also keeps up to ~100 KB per model out of a list response.
+
 `PUT /{id}` is a full replace and not a patch. `name` and `modelPath` stay required, and every
 other editable field is taken verbatim from the request body, so an omitted field is cleared. A
 client has to send the whole registration with one field swapped; `api/models.ts` and

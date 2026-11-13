@@ -419,7 +419,9 @@ public class TestModelResources extends ClusterTest {
     // No training query, so this first run learns the baseline from the scoring target.
     assertEquals("learned-baseline", checked.get("healthState").asText());
     assertTrue(checked.get("lastCheckedAt").asLong() > 0);
-    JsonNode features = checked.get("baseline").get("features");
+    // The endpoint withholds the feature profiles, so the shape of what was captured is
+    // read from the store.
+    JsonNode features = M.valueToTree(store().get(id).baseline.features);
     assertNotNull(features.get("employee_id"));
     // The REST path hands back strings; a numeric column must still profile as a histogram.
     assertNotNull("salary should be a histogram, not a category tally",
@@ -438,6 +440,34 @@ public class TestModelResources extends ClusterTest {
     assertEquals(0.0, again.get("driftPsi").asDouble(), 1e-6);
     assertNotNull(again.get("driftByFeature").get("salary"));
     assertEquals(2, call("GET", base + "/" + id + "/drift", null, 200).get("points").size());
+  }
+
+  /**
+   * A baseline holds each categorical feature's top-50 literal values and each numeric
+   * feature's real min and max, derived from a query a project writer supplied and ran
+   * with their own access. A project viewer who cannot select that table must not read a
+   * profile of it out of this endpoint, and nothing on the client needs more than the row
+   * count and the capture time.
+   */
+  @Test
+  public void aReadWithholdsTheBaselineFeatureProfiles() throws Exception {
+    String projectId = myProject();
+    String id = seedMonitoredModel(projectId, DrillUserPrincipal.ANONYMOUS_USER);
+    JsonNode checked = call("POST", base + "/" + id + "/check", null, 200);
+
+    for (JsonNode baseline : new JsonNode[] {
+        checked.get("baseline"),
+        call("GET", "/" + id, null).get("baseline"),
+        call("GET", "?projectId=" + projectId, null).get(0).get("baseline")}) {
+      assertNotNull(baseline);
+      assertTrue("the row count is what the detail panel shows", baseline.get("rowCount").asLong() > 0);
+      assertTrue(baseline.get("capturedAt").asLong() > 0);
+      assertFalse("the feature profiles are the training data's distribution",
+          baseline.has("features"));
+    }
+
+    // The stored baseline is untouched: the comparison still needs its buckets.
+    assertNotNull(store().get(id).baseline.features.get("salary"));
   }
 
   @Test
@@ -498,7 +528,8 @@ public class TestModelResources extends ClusterTest {
         java.util.Collections.singletonMap("query",
             "SELECT salary FROM cp.`employee.json` LIMIT 40"), 200);
 
-    assertNotNull(done.get("baseline").get("features").get("salary"));
+    assertNotNull(store().get(id).baseline.features.get("salary"));
+    assertFalse("the view withholds the profiles", done.get("baseline").has("features"));
     // The caller supplied the SQL, so the caller is who it ran as and who now owns it.
     assertEquals(DrillUserPrincipal.ANONYMOUS_USER, done.get("registeredBy").asText());
     JsonNode series = call("GET", base + "/" + id + "/drift", null, 200);
