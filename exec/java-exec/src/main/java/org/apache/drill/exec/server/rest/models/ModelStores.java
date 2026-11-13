@@ -25,9 +25,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Lazily opened persistent stores behind model registration and monitoring. */
@@ -36,34 +38,33 @@ public class ModelStores {
 
   static final String MODELS = "drill.sqllab.models";
 
-  private static volatile ModelStores instance;
+  /**
+   * The stores opened per provider. It has to be shared: a provider hands back a fresh
+   * store object on every {@code getOrCreateStore}, and an in-memory one (what a
+   * write-disabled local provider returns) would lose everything written through the
+   * instance before it. Keying on the provider rather than holding one process-wide
+   * instance keeps a second Drillbit in the same JVM on its own stores, and the weak
+   * keys let a closed Drillbit's entry go.
+   */
+  private static final Map<PersistentStoreProvider, Map<String, PersistentStore<?>>> OPEN =
+      Collections.synchronizedMap(new WeakHashMap<>());
 
   private final PersistentStoreProvider provider;
   private final WorkManager workManager;
-  private final Map<String, PersistentStore<?>> open = new ConcurrentHashMap<>();
 
+  /**
+   * Each caller builds its own instance around the provider it was handed; the opened
+   * stores behind it are shared per provider, so constructing this is cheap.
+   */
   public ModelStores(PersistentStoreProvider provider, WorkManager workManager) {
     this.provider = provider;
     this.workManager = workManager;
   }
 
-  /** The shared instance, so every caller works through the same open stores. */
-  public static ModelStores get(PersistentStoreProvider provider, WorkManager workManager) {
-    ModelStores local = instance;
-    if (local == null) {
-      synchronized (ModelStores.class) {
-        local = instance;
-        if (local == null) {
-          local = new ModelStores(provider, workManager);
-          instance = local;
-        }
-      }
-    }
-    return local;
-  }
-
   @SuppressWarnings("unchecked")
   private <V> PersistentStore<V> store(String name, Class<V> type) {
+    Map<String, PersistentStore<?>> open =
+        OPEN.computeIfAbsent(provider, p -> new ConcurrentHashMap<>());
     return (PersistentStore<V>) open.computeIfAbsent(name, n -> {
       try {
         return provider.getOrCreateStore(PersistentStoreConfig.newJacksonBuilder(

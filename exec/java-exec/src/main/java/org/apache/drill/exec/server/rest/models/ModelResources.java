@@ -21,15 +21,18 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.apache.drill.exec.ExecConstants;
 import org.apache.drill.exec.server.rest.ProjectResources;
 import org.apache.drill.exec.server.rest.ProjectResources.Project;
 import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
+import org.apache.drill.exec.store.SchemaFactory;
 import org.apache.drill.exec.store.StoragePluginRegistry;
 import org.apache.drill.exec.store.dfs.FileSystemConfig;
 import org.apache.drill.exec.store.dfs.FileSystemPlugin;
 import org.apache.drill.exec.store.dfs.WorkspaceConfig;
 import org.apache.drill.exec.store.sys.PersistentStore;
 import org.apache.drill.exec.store.sys.PersistentStoreProvider;
+import org.apache.drill.exec.util.ImpersonationUtil;
 import org.apache.drill.exec.work.WorkManager;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
@@ -50,7 +53,9 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.io.IOException;
 import java.net.URI;
+import java.security.PrivilegedExceptionAction;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -180,20 +185,22 @@ public class ModelResources {
     if (request == null) {
       return error(Response.Status.BAD_REQUEST, "A request body is required");
     }
+    // PUT replaces the registration rather than patching it: every editable field is
+    // taken from the request, so an omitted one clears. That makes the required fields
+    // required here too, and a body that sends only some of them is refused rather than
+    // silently dropping the rest.
+    if (isBlank(request.name)) {
+      return error(Response.Status.BAD_REQUEST, "A model name is required");
+    }
+    if (isBlank(request.modelPath)) {
+      return error(Response.Status.BAD_REQUEST, "A modelPath is required");
+    }
 
     ModelRegistration updated = stored.copy();
-    if (!isBlank(request.name)) {
-      updated.name = request.name;
-    }
-    if (!isBlank(request.modelPath)) {
-      updated.modelPath = request.modelPath;
-    }
-    if (request.thresholdDegraded != null) {
-      updated.thresholdDegraded = request.thresholdDegraded;
-    }
-    if (request.thresholdDrifting != null) {
-      updated.thresholdDrifting = request.thresholdDrifting;
-    }
+    updated.name = request.name;
+    updated.modelPath = request.modelPath;
+    updated.thresholdDegraded = request.thresholdDegraded;
+    updated.thresholdDrifting = request.thresholdDrifting;
 
     // What the model is measured against changes what has been measured, so a new
     // training query or scoring target retires the baseline along with the drift it
@@ -246,7 +253,7 @@ public class ModelResources {
   // ==================== Helpers ====================
 
   private ModelStores stores() {
-    return ModelStores.get(storeProvider, workManager);
+    return new ModelStores(storeProvider, workManager);
   }
 
   /**
@@ -299,50 +306,97 @@ public class ModelResources {
 
   // ==================== Model file resolution ====================
 
-  /** A model path resolved to a file system and a path inside its workspace. */
+  /** A model path resolved to a file inside a workspace of a file system plugin. */
   private static final class ModelFile {
-    private final FileSystem fs;
+    private final FileSystemPlugin plugin;
+    private final FileSystemConfig config;
     private final Path path;
+    /** True only when the name resolved through a workspace marked writable. */
+    private final boolean writable;
 
-    ModelFile(FileSystem fs, Path path) {
-      this.fs = fs;
+    ModelFile(FileSystemPlugin plugin, FileSystemConfig config, Path path, boolean writable) {
+      this.plugin = plugin;
+      this.config = config;
       this.path = path;
+      this.writable = writable;
     }
   }
 
   private boolean modelFileExists(String modelPath) {
-    try {
-      ModelFile file = resolve(modelPath);
-      return file != null && file.fs.exists(file.path);
-    } catch (Exception e) {
-      logger.debug("Cannot check model file {}: {}", modelPath, e.getMessage());
+    ModelFile file = resolve(modelPath);
+    if (file == null) {
       return false;
     }
+    return asUser(() -> fileSystem(file).exists(file.path), "check", modelPath);
   }
 
+  /**
+   * Deletes a model file, but only through a workspace the configuration marks writable
+   * and only as the calling user: deleting is the one thing this resource does to a file,
+   * and nothing here may reach a file its caller could not reach themselves.
+   */
   private boolean deleteModelFile(String modelPath) {
+    ModelFile file = resolve(modelPath);
+    if (file == null) {
+      return false;
+    }
+    if (!file.writable) {
+      logger.warn("Refusing to delete model file {}: its workspace is not writable", modelPath);
+      return false;
+    }
+    return asUser(() -> fileSystem(file).delete(file.path, false), "delete", modelPath);
+  }
+
+  /**
+   * Runs a file system action as the calling user when impersonation is on, and as the
+   * Drillbit's own user when it is off, matching {@code predict()} and the project file
+   * endpoints. False on any failure; the detail stays in the log, since file system
+   * messages carry server-side paths.
+   */
+  private boolean asUser(PrivilegedExceptionAction<Boolean> action, String what, String modelPath) {
     try {
-      ModelFile file = resolve(modelPath);
-      return file != null && file.fs.delete(file.path, false);
+      if (workManager.getContext().getConfig().getBoolean(ExecConstants.IMPERSONATION_ENABLED)) {
+        return ImpersonationUtil.createProxyUgi(principal.getName()).doAs(action);
+      }
+      return action.run();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
     } catch (Exception e) {
-      logger.warn("Failed to delete model file {}: {}", modelPath, e.getMessage());
+      logger.warn("Failed to {} model file {}: {}", what, modelPath, e.getMessage());
       return false;
     }
   }
 
   /**
-   * Resolves {@code plugin.workspace.`path`} (or {@code plugin.`path`} for the default
-   * workspace) to a file, in the same shape {@code predict()} accepts. Null when the
-   * plugin is absent, is not a file system plugin, or the name resolves outside its
-   * workspace.
+   * Opened inside the {@code doAs} by its callers: {@link FileSystem} instances are
+   * cached per UGI, so resolving one outside would hand back the process user's.
    */
-  private ModelFile resolve(String modelPath) throws Exception {
+  private static FileSystem fileSystem(ModelFile file) throws IOException {
+    return FileSystem.get(URI.create(file.config.getConnection()), file.plugin.getFsConf());
+  }
+
+  /**
+   * Resolves {@code plugin.workspace.`path`} (or {@code plugin.`path`} for the default
+   * workspace) to a file, under the same contract {@code predict()} enforces in
+   * {@code MLUtils.getFullFilePath}: the name is confined to its workspace, and where no
+   * workspace location applies it must be relative and must not climb out of the folder
+   * it starts in. Null when the plugin is absent, is not a file system plugin, or the
+   * name does not resolve to a file inside its workspace.
+   */
+  private ModelFile resolve(String modelPath) {
     if (isBlank(modelPath)) {
       return null;
     }
     String clean = modelPath.replace("`", "").trim();
     String[] parts = clean.split("\\.", 3);
-    Object plugin = storageRegistry.getPlugin(parts[0]);
+    Object plugin;
+    try {
+      plugin = storageRegistry.getPlugin(parts[0]);
+    } catch (Exception e) {
+      logger.debug("Cannot resolve storage plugin for model {}: {}", modelPath, e.getMessage());
+      return null;
+    }
     if (!(plugin instanceof FileSystemPlugin)) {
       return null;
     }
@@ -350,41 +404,91 @@ public class ModelResources {
     FileSystemConfig fsConfig = (FileSystemConfig) fsPlugin.getConfig();
     Map<String, WorkspaceConfig> workspaces = fsConfig.getWorkspaces();
 
-    String location = null;
+    WorkspaceConfig workspace = null;
     String fileName;
     if (parts.length == 3 && workspaces != null && workspaces.containsKey(parts[1])) {
-      location = workspaces.get(parts[1]).getLocation();
+      workspace = workspaces.get(parts[1]);
       fileName = parts[2];
     } else {
+      // plugin.path, where the path itself may contain dots.
       fileName = clean.substring(Math.min(clean.length(), parts[0].length() + 1));
-      WorkspaceConfig defaultWorkspace = workspaces == null ? null : workspaces.get("default");
-      if (defaultWorkspace != null) {
-        location = defaultWorkspace.getLocation();
-      }
+      workspace = workspaces == null ? null : workspaces.get(SchemaFactory.DEFAULT_WS_NAME);
     }
     if (isBlank(fileName)) {
       return null;
     }
 
-    Path base = new Path(new Path(fsConfig.getConnection()),
-        isBlank(location) ? "/" : location);
-    Path target = new Path(base, fileName);
-    // The same confinement predict() applies: a name that climbs out of its workspace
-    // is not a model this registration may read, let alone delete.
-    if (!insideBase(base, target)) {
+    String location = workspace == null ? null : workspace.getLocation();
+    Path base;
+    if (isBlank(location)) {
+      // No workspace location applies: the storage root is not a workspace, so the name
+      // must be relative and may not climb. Without this an absolute name such as
+      // "dfs.`/etc/passwd`" would resolve against the connection root and pass.
+      if (!isConfinedRelative(fileName)) {
+        return null;
+      }
+      base = new Path(fsConfig.getConnection());
+    } else {
+      base = new Path(new Path(fsConfig.getConnection()), location);
+    }
+
+    Path target = resolveInside(base, fileName);
+    if (target == null) {
       return null;
     }
-    FileSystem fs = FileSystem.get(URI.create(fsConfig.getConnection()), fsPlugin.getFsConf());
-    return new ModelFile(fs, target);
+    return new ModelFile(fsPlugin, fsConfig, target,
+        workspace != null && workspace.isWritable());
   }
 
-  private static boolean insideBase(Path base, Path target) {
-    String baseUri = base.toUri().normalize().toString();
-    String targetUri = target.toUri().normalize().toString();
-    if (!baseUri.endsWith("/")) {
-      baseUri = baseUri + "/";
+  /** A name usable where no workspace root confines it: relative and non-climbing. */
+  private static boolean isConfinedRelative(String fileName) {
+    Path name = path(fileName);
+    if (name == null || fileName.startsWith("/") || name.isAbsolute()) {
+      return false;
     }
-    return targetUri.startsWith(baseUri) && targetUri.length() > baseUri.length();
+    String normalized = name.toUri().normalize().getPath();
+    return !normalized.isEmpty() && !normalized.equals("..") && !normalized.startsWith("../");
+  }
+
+  /**
+   * The path of {@code name} inside {@code dir}, or null when it lands outside or back on
+   * the folder itself. The prefix test is trailing-slash aware so a workspace at the
+   * storage root works, and a climbing segment left behind by normalising a root-anchored
+   * path ({@code /..} normalises to itself) is refused outright.
+   */
+  private static Path resolveInside(Path dir, String name) {
+    Path target;
+    try {
+      target = new Path(dir, name);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+    String dirUri = stripEmptyAuthority(dir.toUri().normalize().toString());
+    String prefix = dirUri.endsWith("/") ? dirUri : dirUri + "/";
+    String targetUri = stripEmptyAuthority(target.toUri().normalize().toString());
+    if (targetUri.endsWith("/..") || targetUri.contains("/../")) {
+      return null;
+    }
+    if (!targetUri.startsWith(prefix) || targetUri.length() == prefix.length()) {
+      return null;
+    }
+    return new Path(target.toUri().normalize());
+  }
+
+  /**
+   * Drops an empty URI authority, so a workspace written as {@code file:///data} compares
+   * against the {@code file:/data/...} form that resolving a name against it produces.
+   */
+  private static String stripEmptyAuthority(String uri) {
+    return uri.replaceFirst("^([a-zA-Z][a-zA-Z0-9+.-]*):///", "$1:/");
+  }
+
+  private static Path path(String name) {
+    try {
+      return new Path(name);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
   }
 
   private static boolean isBlank(String s) {

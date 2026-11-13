@@ -836,7 +836,7 @@ public class ProjectResources {
       ConversationStore.get(storeProvider, workManager).deleteForProject(id);
       // Registrations go with the project; the model files they name do not, since
       // Drill did not create them. Only purge drops them: trashing is reversible.
-      ModelStores.get(storeProvider, workManager).deleteForProject(id);
+      new ModelStores(storeProvider, workManager).deleteForProject(id);
       store.delete(id);
       schemaCache().removeProject(id);
       return Response.ok(new MessageResponse("Project permanently deleted")).build();

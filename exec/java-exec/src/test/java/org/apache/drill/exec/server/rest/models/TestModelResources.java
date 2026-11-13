@@ -76,10 +76,14 @@ public class TestModelResources extends ClusterTest {
     modelFile = new File(dirTestWatcher.getRootDir(), "churn.pmml");
     Files.write(modelFile.toPath(), "<PMML/>".getBytes(StandardCharsets.UTF_8));
     modelPath = "dfs.root.`churn.pmml`";
+
+    // A second view of the same folder that the configuration marks read-only.
+    cluster.defineImmutableWorkspace("dfs", "immutable",
+        dirTestWatcher.getRootDir().getAbsolutePath(), null, null);
   }
 
   private static PersistentStore<ModelRegistration> store() {
-    return ModelStores.get(cluster.drillbit().getContext().getStoreProvider(),
+    return new ModelStores(cluster.drillbit().getContext().getStoreProvider(),
         cluster.drillbit().getManager()).models();
   }
 
@@ -205,6 +209,116 @@ public class TestModelResources extends ClusterTest {
     call("DELETE", "/" + id, null);
     assertTrue(registrationsFor(projectId).isEmpty());
     assertTrue(modelFile.exists());
+  }
+
+  @Test
+  public void deleteWithDeleteFileRemovesTheFile() throws Exception {
+    File doomed = new File(dirTestWatcher.getRootDir(), "doomed.pmml");
+    Files.write(doomed.toPath(), "<PMML/>".getBytes(StandardCharsets.UTF_8));
+
+    String projectId = myProject();
+    Map<String, Object> body = registration(projectId);
+    body.put("modelPath", "dfs.root.`doomed.pmml`");
+    String id = call("POST", "", body).get("id").asText();
+
+    call("DELETE", "/" + id + "?deleteFile=true", null);
+    assertTrue(registrationsFor(projectId).isEmpty());
+    assertFalse(doomed.exists());
+  }
+
+  /**
+   * A model path that climbs out of its workspace is not a file this resource may touch.
+   * Without the confinement, {@code deleteFile=true} would be an arbitrary-file delete
+   * and a plain GET would be an existence oracle over the whole host.
+   */
+  @Test
+  public void deleteFileRefusesAPathOutsideTheWorkspace() throws Exception {
+    File outside = new File(dirTestWatcher.getRootDir().getParentFile(), "outside.pmml");
+    Files.write(outside.toPath(), "<PMML/>".getBytes(StandardCharsets.UTF_8));
+    try {
+      String projectId = myProject();
+      Map<String, Object> body = registration(projectId);
+      body.put("modelPath", "dfs.`" + outside.getAbsolutePath() + "`");
+      String id = call("POST", "", body).get("id").asText();
+
+      // The file is there, but it is not reachable through this registration.
+      assertEquals("file-missing", call("GET", "/" + id, null).get("healthState").asText());
+
+      call("DELETE", "/" + id + "?deleteFile=true", null);
+      assertTrue(registrationsFor(projectId).isEmpty());
+      assertTrue(outside.exists());
+
+      // The same path spelled as a climb out of a workspace is refused too.
+      body.put("modelPath", "dfs.root.`../outside.pmml`");
+      String climbing = call("POST", "", body).get("id").asText();
+      assertEquals("file-missing", call("GET", "/" + climbing, null).get("healthState").asText());
+      call("DELETE", "/" + climbing + "?deleteFile=true", null);
+      assertTrue(outside.exists());
+    } finally {
+      assertTrue(outside.delete());
+    }
+  }
+
+  /**
+   * A plugin with no workspaces at all ({@code cp}, and the stock {@code dfs}, which
+   * defines only {@code root} and {@code tmp}) has no workspace root to confine a name
+   * against, so the name itself must be relative and non-climbing. Otherwise
+   * {@code plugin.`/absolute/path`} would resolve against the connection root and reach
+   * anything the Drillbit can.
+   */
+  @Test
+  public void pathWithNoWorkspaceMustBeRelative() throws Exception {
+    String projectId = myProject();
+    Map<String, Object> body = registration(projectId);
+
+    body.put("modelPath", "cp.`employee.json`");
+    String reachable = call("POST", "", body).get("id").asText();
+    assertEquals("stable", call("GET", "/" + reachable, null).get("healthState").asText());
+
+    for (String outside : new String[] {"cp.`/employee.json`", "cp.`../employee.json`"}) {
+      body.put("modelPath", outside);
+      String id = call("POST", "", body).get("id").asText();
+      assertEquals(outside, "file-missing",
+          call("GET", "/" + id, null).get("healthState").asText());
+    }
+  }
+
+  @Test
+  public void deleteFileRefusesANonWritableWorkspace() throws Exception {
+    File readOnly = new File(dirTestWatcher.getRootDir(), "read-only.pmml");
+    Files.write(readOnly.toPath(), "<PMML/>".getBytes(StandardCharsets.UTF_8));
+
+    String projectId = myProject();
+    Map<String, Object> body = registration(projectId);
+    body.put("modelPath", "dfs.immutable.`read-only.pmml`");
+    String id = call("POST", "", body).get("id").asText();
+    assertEquals("stable", call("GET", "/" + id, null).get("healthState").asText());
+
+    call("DELETE", "/" + id + "?deleteFile=true", null);
+    assertTrue(registrationsFor(projectId).isEmpty());
+    assertTrue(readOnly.exists());
+    assertTrue(readOnly.delete());
+  }
+
+  @Test
+  public void updateReplacesEveryEditableField() throws Exception {
+    String projectId = myProject();
+    String id = call("POST", "", registration(projectId)).get("id").asText();
+
+    Map<String, Object> replacement = registration(projectId);
+    replacement.put("name", "Churn v2");
+    replacement.remove("trainingQuery");
+    JsonNode updated = call("PUT", "/" + id, replacement);
+    assertEquals("Churn v2", updated.get("name").asText());
+    assertFalse(updated.has("trainingQuery"));
+    // Dropping the training query puts the model back on a learned baseline.
+    assertEquals("learned-baseline", updated.get("healthState").asText());
+
+    // A body missing a required field is refused rather than clearing it silently.
+    call("PUT", base + "/" + id,
+        java.util.Collections.singletonMap("name", "Churn v3"), 400);
+    assertEquals("Churn v2", store().get(id).name);
+    assertEquals(modelPath, store().get(id).modelPath);
   }
 
   @Test
