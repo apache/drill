@@ -17,6 +17,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppChromeProvider } from '../contexts/AppChromeContext';
@@ -109,7 +110,7 @@ describe('ProjectsPage', () => {
     const ribbon = await screen.findByText('1 model drifting, 1 workflow failing');
     const box = ribbon.closest('.project-tile-health') as HTMLElement;
     expect(box).toHaveClass('is-alert');
-    expect(box).toHaveTextContent('Needs attention');
+    expect(box).toHaveTextContent('Needs attention:');
   });
 
   it('shows a warn ribbon for a degraded project', async () => {
@@ -119,7 +120,7 @@ describe('ProjectsPage', () => {
     renderPage();
     const box = (await screen.findByText('1 workflow degraded')).closest('.project-tile-health');
     expect(box).toHaveClass('is-warn');
-    expect(box).toHaveTextContent('Degraded');
+    expect(box).toHaveTextContent('Degraded:');
   });
 
   it("navigates to the project's Models tab when the model ribbon is clicked", async () => {
@@ -140,9 +141,25 @@ describe('ProjectsPage', () => {
   it('activates a ribbon item from the keyboard without opening the project', async () => {
     vi.mocked(listProjectHealth).mockResolvedValue([driftEntry]);
     renderPage();
-    const item = await screen.findByText('churn model');
-    fireEvent.keyDown(item, { key: 'Enter' });
+    const item = await screen.findByRole('button', { name: 'Open churn model' });
+    item.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByTestId('location')).toHaveTextContent('/projects/p1/models');
     expect(screen.getByTestId('location')).not.toHaveTextContent('/chat');
+  });
+
+  it('survives a health entry with no items and a non-array body', async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([
+      { projectId: 'p1', level: 'warn', summary: '1 model drifting' } as never,
+    ]);
+    renderPage();
+    expect(await screen.findByText('1 model drifting')).toBeInTheDocument();
+  });
+
+  it('ignores a health body that is not an array', async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue({} as never);
+    renderPage();
+    expect(await screen.findByText('Alpha Project')).toBeInTheDocument();
   });
 
   it('renders the tiles when the health request fails', async () => {

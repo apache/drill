@@ -218,17 +218,18 @@ function ProjectTile({ project, cover, isFavorite, health, onOpen, onOpenHealthI
             <span className="project-tile-health-summary">
               {health.level === 'alert' ? <ExclamationCircleFilled /> : <WarningFilled />}
               <span className="project-tile-health-level">
-                {health.level === 'alert' ? 'Needs attention' : 'Degraded'}
+                {health.level === 'alert' ? 'Needs attention:' : 'Degraded:'}
               </span>
               <span>{health.summary}</span>
             </span>
-            {health.items.length > 0 && (
+            {(health.items ?? []).length > 0 && (
               <span className="project-tile-health-items">
-                {health.items.map((item) => (
+                {(health.items ?? []).map((item) => (
                   <button
                     key={`${item.kind}:${item.id}`}
                     type="button"
                     className="project-tile-health-item"
+                    aria-label={`Open ${item.label}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenHealthItem(item.link);
@@ -382,9 +383,11 @@ export default function ProjectsPage() {
   const { data: healthList } = useQuery({
     queryKey: ['projects', 'health'],
     queryFn: listProjectHealth,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
   const healthById = useMemo(
-    () => new Map((healthList ?? []).map((h) => [h.projectId, h])),
+    () => new Map((Array.isArray(healthList) ? healthList : []).map((h) => [h.projectId, h])),
     [healthList],
   );
 

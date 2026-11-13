@@ -2655,10 +2655,9 @@ a.shell-breadcrumb-segment:hover,
 
 .project-tile-health-level {
   font-weight: 600;
+  color: var(--color-text);
 }
 
-.project-tile-health.is-alert .project-tile-health-level { color: var(--color-error); }
-.project-tile-health.is-warn .project-tile-health-level { color: var(--color-warning); }
 
 .project-tile-health-items {
   display: flex;
