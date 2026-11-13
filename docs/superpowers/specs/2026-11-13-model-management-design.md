@@ -88,9 +88,13 @@ Things that would make this a failure even if it worked:
   collection.
 - **Workflow failure data already exists.** `WorkflowRun` carries `status` and
   `errorMessage`, each action outcome carries its own `error`, and the workflow
-  tracks `lastStatus` and `consecutiveFailures` and disables itself after
-  repeated failures. The health badge reads this; it does not need new
-  bookkeeping on the workflow side.
+  tracks `lastStatus`, `consecutiveFailures` and a `status` that `WorkflowRunner`
+  sets to disabled when a workflow expires or its owner loses project access.
+  Note that `consecutiveFailures` does **not** trigger a disable — it is tracked
+  and never acted on, and because a success resets it to zero,
+  `consecutiveFailures > 0` is exactly equivalent to `lastStatus == "error"`.
+  The health badge reads this; it does not need new bookkeeping on the workflow
+  side.
 
 ## The decisions
 
@@ -246,8 +250,8 @@ The project card on the Projects page carries a single health mark, not one per
 feature. It counts anything unhealthy in the project:
 
 - a model past its drift threshold
-- a workflow whose last run errored, or that disabled itself after repeated
-  failures
+- a workflow whose last run errored, or that has been disabled (because it
+  expired, or because its owner lost access to the project)
 - whatever is added later
 
 Red for broken, amber for degraded-but-running, and **nothing at all** when the

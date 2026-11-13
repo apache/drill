@@ -32,7 +32,7 @@ Failure modes the spec implies that no task's happy path exercises. Each has its
 1. **A feature present at training but absent from the live profile** (column renamed or dropped). PSI over a missing feature must not divide by zero or throw — the model goes to a `schema-changed` state naming the column. *Task 2.*
 2. **A baseline captured from an empty result set.** Registering against a query that returns no rows must be refused at registration, not stored as a baseline every future profile drifts from. *Task 2.*
 3. **A registration whose model file has been deleted.** The list must render `file-missing` rather than erroring or showing a stale green pill. *Task 1.*
-4. **A project card badge for a viewer who cannot open the failing workflow.** The count must exclude objects the requesting user cannot read, so the badge never promises a click that 403s. *Task 4.*
+4. **A project card badge computed for the wrong user.** The response must be built per requesting caller: a project the caller cannot read contributes nothing at all, so the badge never reports on something they cannot open. (`WorkflowPermissions.canView` is project-level read, so a workflow is never hidden *inside* a readable project — the project filter is the whole exclusion.) *Task 4.*
 5. **Repeated drift at the same level.** Crossing into `drifting` emails once; staying drifted across many profile runs emails no further. *Task 3.*
 
 ---
@@ -218,9 +218,9 @@ cleanProjectReportsOk()                   // no drifting model, no failing workf
 driftingModelRaisesAlert()                // level "alert", summary "1 model drifting"
 degradedModelRaisesWarn()                 // a "degraded" or "learned-baseline" model → level "warn", not "alert"
 failingWorkflowRaisesAlert()              // lastStatus "error" → level "alert"
-disabledAfterFailuresRaisesAlert()        // consecutiveFailures past the disable threshold → level "alert"
+disabledWorkflowRaisesAlert()             // status disabled (expired, or owner lost project access) → level "alert"
 summaryNamesBothKinds()                   // one of each → "1 model drifting, 1 workflow failing"
-viewerDoesNotSeeWorkflowTheyCannotRead()  // a failing workflow the user cannot read is excluded from count and items (Review Focus 4)
+unreadableProjectIsOmittedEntirely()      // a project the caller cannot read contributes no level, summary or items (Review Focus 4)
 ```
 
 - [ ] **Step 2: Run them and watch them fail**
