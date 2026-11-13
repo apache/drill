@@ -62,6 +62,7 @@ Pages live in `src/pages/`. Each doc covers route, purpose, data sources (which 
 | [`pages/project-wiki.md`](pages/project-wiki.md) | `/projects/:id/wiki`, `/projects/:id/wiki/:pageId` |
 | [`pages/project-data-sources.md`](pages/project-data-sources.md) | `/projects/:id/datasources` |
 | [`pages/project-workflows.md`](pages/project-workflows.md) | `/projects/:id/workflows` |
+| [`pages/project-models.md`](pages/project-models.md) | `/projects/:id/models` |
 
 The other project pages (`queries`, `visualizations`, `dashboards`, the `:id`-level wrappers) are thin decorators over their cross-project counterparts and are documented inside the matching cross-project page doc.
 
