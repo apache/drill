@@ -193,13 +193,19 @@ leaves, with no PSI and a detail naming the fields that changed, so a reader of 
 where the reference moved instead of finding measurements against two baselines run together.
 Changing only the name, the model path or a threshold leaves the baseline and the history alone.
 
-Deleting a registration always drops the drift series with it. The model file goes only when
-`deleteFile=true`, and then only under conditions: the path has to resolve inside its workspace
-under the same confinement `predict()` applies in `MLUtils.getFullFilePath`, the workspace has to be
-marked writable in the storage configuration, and the delete runs as the calling user when
-impersonation is enabled. Any of those failing leaves the file in place and answers with
-`"Model unregistered, but its file could not be deleted"`, because the registration has already
-gone.
+Deleting a registration always drops the drift series with it, through the same `driftSeries()`
+store a purge uses. Model ids are not reused, so a series left behind would be data nothing can read
+and no later registration can claim.
+
+The model file goes only when `deleteFile=true`, and then only under conditions: the path has to
+resolve inside its workspace under the same confinement `predict()` applies in
+`MLUtils.getFullFilePath`, the workspace has to be marked writable in the storage configuration, and
+the delete runs as the calling user when impersonation is enabled. Any of those failing leaves the
+file in place and answers `"Model unregistered, but its file was not deleted: <why>"`, because the
+registration has already gone. The `<why>` separates a refusal from a failure: a path that does not
+resolve inside a workspace and a read-only workspace are configuration facts the caller can act on
+and are named, while a delete that threw says only that it failed, since a file system message
+carries server-side paths. The detail is in the Drillbit log.
 
 Purging a project (the irreversible delete) drops its registrations and their drift series through
 `ModelStores.deleteForProject` and leaves the model files alone, since Drill did not create them and

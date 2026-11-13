@@ -342,12 +342,23 @@ public class ModelResources {
     }
 
     stores().models().delete(id);
+    // The history goes with the registration. Model ids are not reused, so a series left
+    // behind is unreachable: nothing can read it and no later registration can claim it.
+    try {
+      stores().driftSeries().delete(id);
+    } catch (Exception e) {
+      logger.warn("Unregistered model {} but could not drop its drift series: {}",
+          id, e.getMessage());
+    }
 
     // The file goes only when asked for: unregistering is about Drill's bookkeeping,
     // and the model file is the user's, not Drill's.
-    if (deleteFile && !deleteModelFile(registration.modelPath)) {
-      return Response.ok(new MessageResponse(
-          "Model unregistered, but its file could not be deleted")).build();
+    if (deleteFile) {
+      String why = deleteModelFile(registration.modelPath);
+      if (why != null) {
+        return Response.ok(new MessageResponse(
+            "Model unregistered, but its file was not deleted: " + why)).build();
+      }
     }
     return Response.ok(new MessageResponse("Model unregistered")).build();
   }
@@ -449,18 +460,26 @@ public class ModelResources {
    * Deletes a model file, but only through a workspace the configuration marks writable
    * and only as the calling user: deleting is the one thing this resource does to a file,
    * and nothing here may reach a file its caller could not reach themselves.
+   *
+   * @return null when the file was deleted, otherwise why it was not. A refusal (the
+   *     path does not resolve, the workspace is read-only) is a configuration fact the
+   *     caller can act on and is named as such; a delete that failed is not, and says
+   *     only that it failed, since file system messages carry server-side paths.
    */
-  private boolean deleteModelFile(String modelPath) {
+  private String deleteModelFile(String modelPath) {
     ModelFile file = resolve(storageRegistry, modelPath);
     if (file == null) {
-      return false;
+      logger.warn("Refusing to delete model file {}: it does not resolve inside a workspace",
+          modelPath);
+      return "its path does not resolve inside a workspace";
     }
     if (!file.writable) {
       logger.warn("Refusing to delete model file {}: its workspace is not writable", modelPath);
-      return false;
+      return "its workspace is read-only";
     }
-    return asUser(workManager, principal.getName(),
+    boolean deleted = asUser(workManager, principal.getName(),
         () -> fileSystem(file).delete(file.path, false), "delete", modelPath);
+    return deleted ? null : "the delete failed; see the Drillbit log";
   }
 
   /**

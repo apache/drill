@@ -233,6 +233,22 @@ public class TestModelResources extends ClusterTest {
   }
 
   @Test
+  public void deleteDropsTheDriftSeriesWithTheRegistration() throws Exception {
+    String projectId = myProject();
+    String id = seedMonitoredModel(projectId, DrillUserPrincipal.ANONYMOUS_USER);
+    call("POST", base + "/" + id + "/check", null, 200);
+    assertNotNull(modelStores().driftSeries().get(id));
+
+    call("DELETE", "/" + id, null);
+
+    // The history is keyed by model id, and ids are not reused, so a series left behind
+    // is unreachable data that a re-registration could never claim.
+    assertTrue(registrationsFor(projectId).isEmpty());
+    assertNull("the drift history goes with the registration",
+        modelStores().driftSeries().get(id));
+  }
+
+  @Test
   public void deleteWithDeleteFileRemovesTheFile() throws Exception {
     File doomed = new File(dirTestWatcher.getRootDir(), "doomed.pmml");
     Files.write(doomed.toPath(), "<PMML/>".getBytes(StandardCharsets.UTF_8));
@@ -265,7 +281,9 @@ public class TestModelResources extends ClusterTest {
       // The file is there, but it is not reachable through this registration.
       assertEquals("file-missing", call("GET", "/" + id, null).get("healthState").asText());
 
-      call("DELETE", "/" + id + "?deleteFile=true", null);
+      JsonNode refused = call("DELETE", "/" + id + "?deleteFile=true", null);
+      assertTrue(refused.get("message").asText(),
+          refused.get("message").asText().contains("does not resolve"));
       assertTrue(registrationsFor(projectId).isEmpty());
       assertTrue(outside.exists());
 
@@ -315,7 +333,11 @@ public class TestModelResources extends ClusterTest {
     String id = call("POST", "", body).get("id").asText();
     assertEquals("stable", call("GET", "/" + id, null).get("healthState").asText());
 
-    call("DELETE", "/" + id + "?deleteFile=true", null);
+    JsonNode refused = call("DELETE", "/" + id + "?deleteFile=true", null);
+    // Refused is not the same as failed: the workspace being read-only is a
+    // configuration fact the caller can act on, while a delete that threw is not.
+    assertTrue(refused.get("message").asText(),
+        refused.get("message").asText().contains("read-only"));
     assertTrue(registrationsFor(projectId).isEmpty());
     assertTrue(readOnly.exists());
     assertTrue(readOnly.delete());
