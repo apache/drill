@@ -100,6 +100,7 @@ const deleteModel = vi.fn(async () => undefined);
 const rebaselineModel = vi.fn(async () => churn);
 const checkModel = vi.fn(async () => churn);
 const diagnose = vi.fn(async () => ({ diagnosis: '', cached: false }));
+const registerModel = vi.fn(async (m: ModelRegistration) => ({ ...m, id: 'm9' }));
 
 vi.mock('../api/models', () => ({
   listModels: (...a: unknown[]) => listModels(...(a as [])),
@@ -108,7 +109,7 @@ vi.mock('../api/models', () => ({
   deleteModel: (...a: unknown[]) => deleteModel(...(a as [])),
   rebaselineModel: (...a: unknown[]) => rebaselineModel(...(a as [])),
   checkModel: (...a: unknown[]) => checkModel(...(a as [])),
-  registerModel: vi.fn(),
+  registerModel: (...a: unknown[]) => registerModel(...(a as [ModelRegistration])),
   getModel: vi.fn(),
   diagnose: (...a: unknown[]) => diagnose(...(a as [])),
   DEFAULT_THRESHOLD_DEGRADED: 0.1,
@@ -315,6 +316,24 @@ describe('ProjectModelsPage', () => {
     expect(screen.getAllByText('Owner lost access').length).toBeGreaterThan(0);
     expect(panel).toHaveTextContent(/alice is no longer a member of this project/i);
     expect(panel).toHaveTextContent(/re-baseline/i);
+  });
+
+  it('submits the scoring target type the select shows when nobody touches it', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /register model/i }));
+    fireEvent.change(await screen.findByLabelText(/model name/i), { target: { value: 'New' } });
+    fireEvent.change(screen.getByLabelText(/model file path/i),
+      { target: { value: 'dfs.`uploads`.`p1/new.pmml`' } });
+    fireEvent.change(screen.getByLabelText(/^scoring target$/i), { target: { value: 'wf-42' } });
+    fireEvent.click(screen.getByRole('button', { name: /^register$/i }));
+
+    // The select reads "Workflow", so an untouched dialog must not send undefined, which
+    // the server reads as a saved-query id: the model would register, report Stable and
+    // then fail every check for good.
+    await waitFor(() => expect(registerModel).toHaveBeenCalled());
+    expect(registerModel.mock.calls[0][0]).toMatchObject({
+      name: 'New', scoringTarget: 'wf-42', scoringTargetType: 'workflow', projectId: 'p1',
+    });
   });
 
   it('renders a "File missing" state offering Replace model file', async () => {

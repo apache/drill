@@ -184,7 +184,11 @@ it.
   the model path is typed by hand as ``dfs.`uploads`.`churn.pmml` ``, and the scoring target is the
   bare id of a workflow or saved query. There are no pickers and no validation beyond name and path
   being non-empty, so a mistyped id registers happily and shows up later as a scoring target that
-  does not resolve. A known rough edge.
+  does not resolve. A known rough edge. The scoring target type is seeded in the draft with what the
+  select shows (`DEFAULT_SCORING_TARGET_TYPE`, Workflow) rather than defaulting at render time only:
+  submitting `undefined` would have the server read a workflow id as a saved-query id, which
+  resolves to nothing, so the model would register, report Stable, and silently accumulate failed
+  checks.
 - **"View scoring query" is not a deep link.** A workflow scoring target links to that workflow, but
   a saved query target links to the project's Saved Queries list without selecting anything, because
   there is no per-query route to land on.

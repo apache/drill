@@ -49,6 +49,9 @@ const HEALTH: Record<ModelHealthState, { label: string; color: string }> = {
   'owner-lost-access': { label: 'Owner lost access', color: 'volcano' },
 };
 
+/** What the register dialog's select shows, and so what an untouched dialog submits. */
+const DEFAULT_SCORING_TARGET_TYPE: ScoringTargetType = 'workflow';
+
 const RETRAIN_DISABLED = 'Retrain is unavailable because no fitting script is attached to this '
   + 'model. Models imported or fitted in a notebook carry no script; attaching one comes with a '
   + 'later release.';
@@ -204,7 +207,12 @@ export default function ProjectModelsPage() {
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [replacePath, setReplacePath] = useState('');
   const [registerOpen, setRegisterOpen] = useState(false);
-  const [draft, setDraft] = useState<ModelRegistration>({ name: '', modelPath: '' });
+  // The scoring target type is seeded with what the dialog's select shows, so an
+  // untouched select submits the type it displays. Sending undefined registers happily
+  // and then reads a workflow id as a saved-query id, which resolves to nothing: the
+  // model reports Stable and fails every check from then on.
+  const [draft, setDraft] = useState<ModelRegistration>(
+    { name: '', modelPath: '', scoringTargetType: DEFAULT_SCORING_TARGET_TYPE });
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [degraded, setDegraded] = useState<number | null>(null);
   const [drifting, setDrifting] = useState<number | null>(null);
@@ -276,7 +284,7 @@ export default function ProjectModelsPage() {
     mutationFn: registerModel,
     onSuccess: (m) => {
       setRegisterOpen(false);
-      setDraft({ name: '', modelPath: '' });
+      setDraft({ name: '', modelPath: '', scoringTargetType: DEFAULT_SCORING_TARGET_TYPE });
       setSelectedId(m.id);
       refresh();
     },
@@ -719,7 +727,7 @@ export default function ProjectModelsPage() {
             <Select<ScoringTargetType>
               aria-label="Scoring target type"
               style={{ width: 140 }}
-              value={draft.scoringTargetType || 'workflow'}
+              value={draft.scoringTargetType || DEFAULT_SCORING_TARGET_TYPE}
               onChange={(v) => setDraft({ ...draft, scoringTargetType: v })}
               options={[
                 { value: 'workflow', label: 'Workflow' },
