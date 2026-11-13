@@ -90,8 +90,14 @@ public class DriftMonitor {
    * serialise anything and these have to be static. They are deliberately not striped
    * over a fixed array: a check holds its lock for as long as its query runs, up to
    * {@link #PROFILE_TIMEOUT_SECONDS}, and a hash collision would park an unrelated
-   * caller's request thread for that whole time. One entry per registered model is a
-   * handful of objects and is never evicted.
+   * caller's request thread for that whole time.
+   *
+   * <p>Entries are keyed by model id and never removed, including when the registration
+   * is deleted, so this is one entry per model id checked since the Drillbit started
+   * rather than one per model registered now: registering, checking and unregistering in
+   * a loop grows it without bound. The entries are a bare object and a short string each,
+   * so it is a slow leak rather than a way to exhaust anything, and tying eviction to a
+   * registration's lifetime would mean removing a lock a check may still be holding.
    */
   private static final Map<String, Object> LOCKS = new ConcurrentHashMap<>();
 
@@ -295,27 +301,68 @@ public class DriftMonitor {
         due.add(model);
       }
     }
+    // Stalest first, never checked before anything else. The store hands these back in
+    // its own order, and a registry that is chronically over budget would otherwise never
+    // reach the models that sort late: they would starve rather than run behind.
+    due.sort((a, b) -> {
+      long left = a.lastCheckedAt == null ? Long.MIN_VALUE : a.lastCheckedAt;
+      long right = b.lastCheckedAt == null ? Long.MIN_VALUE : b.lastCheckedAt;
+      return Long.compare(left, right);
+    });
+
+    int attempted = 0;
     int checked = 0;
-    for (ModelRegistration model : due) {
-      if (checked >= MAX_MODELS_PER_SWEEP) {
-        logger.info("Drift sweep stopped at {} models; {} still due",
-            MAX_MODELS_PER_SWEEP, due.size() - checked);
+    for (int i = 0; i < due.size(); i++) {
+      // The budget counts attempts, not successes. A check that fails is the expensive
+      // one — an unreachable source times out at PROFILE_TIMEOUT_SECONDS — so spending
+      // the budget only on what succeeded would leave a sweep of failing models
+      // unbounded, which is exactly the first sweep after an upgrade.
+      if (attempted >= MAX_MODELS_PER_SWEEP) {
+        logger.info("Drift sweep stopped after {} attempts ({} checked); {} still due",
+            attempted, checked, due.size() - i);
         break;
       }
+      ModelRegistration model = due.get(i);
       try {
         if (!claim.claim(slotKey(model, now))) {
+          // Another Drillbit has this one. It costs nothing here, so it costs no budget.
           continue;
         }
+        attempted++;
         check(model);
         checked++;
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return checked;
       } catch (Exception e) {
-        logger.warn("Scheduled drift check failed for model {}: {}", model.id, e.getMessage());
+        logger.warn("Scheduled drift check failed for model {}", model.id, e);
+        recordFailedCheck(model, now);
       }
     }
     return checked;
+  }
+
+  /**
+   * Leaves a point saying the check could not be made. Without it a model whose scoring
+   * target was deleted is indistinguishable from one that is merely overdue, forever:
+   * no point, no state change, no {@code lastCheckedAt}, and one warn on whichever
+   * Drillbit happened to win the slot. A model Drill cannot check is precisely the case
+   * this feature exists to report.
+   *
+   * <p>The registration itself is left alone, so the model stays due and goes on
+   * reporting what monitoring last actually measured. The reason is generic for the same
+   * reason the mail failure is: the series is readable by any project viewer, while an
+   * exception message can carry SQL, paths and other users' names.
+   */
+  private void recordFailedCheck(ModelRegistration model, long now) {
+    try {
+      synchronized (lockFor(model.id)) {
+        appendPoint(model.id, new DriftSeries.Point(now, null, DriftSeries.NOT_MEASURED,
+            "The check could not be completed; see the Drillbit log"));
+      }
+    } catch (Exception e) {
+      logger.warn("Could not record the failed drift check for model {}", model.id, e);
+    }
   }
 
   /**

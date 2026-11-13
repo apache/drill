@@ -566,6 +566,88 @@ public class TestDriftMonitor extends ClusterTest {
     assertEquals(3, monitor.checkDue(now));
   }
 
+  /**
+   * The budget has to bound attempts, not successes. A failing check is the expensive
+   * case — an unreachable source times out at PROFILE_TIMEOUT_SECONDS — so a budget that
+   * only counts what succeeded would leave the first sweep after an upgrade unbounded
+   * exactly when every model is failing.
+   */
+  @Test
+  public void theBudgetBoundsAttemptsNotSuccesses() {
+    long now = System.currentTimeMillis();
+    int due = DriftMonitor.MAX_MODELS_PER_SWEEP + 3;
+    for (int i = 0; i < due; i++) {
+      register(null);
+    }
+    // No stubbed result, so every check throws after its query was issued.
+    assertEquals(0, monitor.checkDue(now));
+    assertEquals("a sweep where everything fails must still stop at the budget",
+        DriftMonitor.MAX_MODELS_PER_SWEEP, queries.users.size());
+  }
+
+  @Test
+  public void theSweepTakesTheStalestModelsFirst() throws Exception {
+    long now = System.currentTimeMillis();
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    int half = DriftMonitor.MAX_MODELS_PER_SWEEP;
+    List<ModelRegistration> stale = new ArrayList<>();
+    List<ModelRegistration> recent = new ArrayList<>();
+    // Interleaved, so the order they were stored in is not the order they are due in.
+    for (int i = 0; i < half; i++) {
+      ModelRegistration old = register(null);
+      old.lastCheckedAt = now - DriftMonitor.CHECK_INTERVAL_MILLIS * 10 - i;
+      stores().models().put(old.id, old);
+      stale.add(old);
+
+      ModelRegistration fresh = register(null);
+      fresh.lastCheckedAt = now - DriftMonitor.CHECK_INTERVAL_MILLIS - 1000 - i;
+      stores().models().put(fresh.id, fresh);
+      recent.add(fresh);
+    }
+
+    assertEquals(half, monitor.checkDue(now));
+
+    // Otherwise a registry that is chronically over budget never reaches the models
+    // that happen to sort late in the store: they starve rather than run behind.
+    for (ModelRegistration m : stale) {
+      assertNotNull("the stalest models go first", series(m));
+    }
+    for (ModelRegistration m : recent) {
+      assertNull("and the less stale ones wait for the next sweep", series(m));
+    }
+  }
+
+  @Test
+  public void aFailedSweepCheckLeavesATraceInTheSeries() throws Exception {
+    long now = System.currentTimeMillis();
+    String foreign = UUID.randomUUID().toString();
+    stores().savedQueries().put(foreign, new SavedQueryResources.SavedQuery(
+        foreign, "carols", null, "SELECT * FROM carols_table", null, "carol",
+        1L, 1L, null, false, 0L));
+    ModelRegistration m = register(null);
+    m.scoringTarget = foreign;
+    stores().models().put(m.id, m);
+
+    assertEquals(0, monitor.checkDue(now));
+
+    // A model Drill cannot check is exactly the case this feature exists to report, so
+    // it must not look identical to one that is merely overdue.
+    DriftSeries s = series(m);
+    assertNotNull("a failed check must not be invisible", s);
+    assertEquals(1, s.points.size());
+    assertEquals(DriftSeries.NOT_MEASURED, s.points.get(0).state);
+    assertNull(s.points.get(0).psi);
+    assertNotNull(s.points.get(0).detail);
+    assertFalse("the reason stays generic; the exception goes to the log: "
+        + s.points.get(0).detail, s.points.get(0).detail.contains("carol"));
+
+    // The record itself is untouched, so the model is still due and still reports what
+    // monitoring last actually measured.
+    ModelRegistration storedNow = stores().models().get(m.id);
+    assertNull(storedNow.lastCheckedAt);
+    assertEquals(ModelRegistration.HealthState.LEARNED_BASELINE, storedNow.healthState);
+  }
+
   @Test
   public void isDueSkipsModelsThatCannotBeMonitored() {
     long now = System.currentTimeMillis();
