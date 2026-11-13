@@ -208,6 +208,21 @@ public class DriftMonitor {
 
   private ModelRegistration checkLocked(ModelRegistration model) throws Exception {
     ModelRegistration current = stored(model);
+    // Before anything is read or run: a model is monitored as registeredBy, and once
+    // that user is out of the project nothing may go on executing the scoring target's
+    // SQL as them and handing the profile to the members who are left. The workflow
+    // runner takes a workflow out of service the same way. This is first so a revoked
+    // user's identity is not even used to probe the model file.
+    if (!stores.stillAMember(current.projectId, current.registeredBy)) {
+      long now = System.currentTimeMillis();
+      current.lastCheckedAt = now;
+      current.driftPsi = null;
+      current.driftByFeature = null;
+      return finish(current, ModelRegistration.HealthState.OWNER_LOST_ACCESS, null,
+          "Monitoring is stopped because " + runAs(current)
+              + " is no longer a member of this project; re-baseline the model yourself"
+              + " to monitor it as you", now);
+    }
     if (isBlank(current.scoringTarget)) {
       current.healthState = ModelRegistration.HealthState.NOT_MONITORED;
       current.lastCheckedAt = System.currentTimeMillis();
@@ -317,13 +332,16 @@ public class DriftMonitor {
 
   /**
    * Whether an unattended sweep should check this model: it has somewhere to read from,
-   * it is not explicitly unmonitored, and its last check has aged out of the interval.
+   * it is not out of service, and its last check has aged out of the interval.
    */
   static boolean isDue(ModelRegistration model, long now) {
     if (model == null || isBlank(model.scoringTarget)) {
       return false;
     }
-    if (ModelRegistration.HealthState.NOT_MONITORED.equals(model.healthState)) {
+    if (ModelRegistration.HealthState.NOT_MONITORED.equals(model.healthState)
+        || ModelRegistration.HealthState.OWNER_LOST_ACCESS.equals(model.healthState)) {
+      // Out of service, either by choice or because its user left the project. Retrying
+      // every interval would append a point per interval and say nothing new.
       return false;
     }
     return model.lastCheckedAt == null

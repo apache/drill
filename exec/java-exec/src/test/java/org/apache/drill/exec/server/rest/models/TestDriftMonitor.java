@@ -17,6 +17,7 @@
  */
 package org.apache.drill.exec.server.rest.models;
 
+import org.apache.drill.exec.server.rest.ProjectResources;
 import org.apache.drill.exec.server.rest.SavedQueryResources;
 import org.apache.drill.exec.server.rest.workflow.Workflow;
 import org.apache.drill.test.ClusterFixtureBuilder;
@@ -81,6 +82,10 @@ public class TestDriftMonitor extends ClusterTest {
     stores().models().getAll().forEachRemaining(e -> ids.add(e.getKey()));
     ids.forEach(id -> stores().models().delete(id));
 
+    // Monitoring stops for a model whose user is no longer a member of its project, so
+    // every registration here needs a project that alice is in.
+    seedProject("alice");
+
     queries = new FakeQueries();
     mailer = new FakeMailer();
     monitor = new DriftMonitor(stores(), queries, mailer);
@@ -90,6 +95,14 @@ public class TestDriftMonitor extends ClusterTest {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /** Stores project {@code p1} under {@code owner}, with nobody else in it. */
+  private static void seedProject(String owner) {
+    ProjectResources.openStore(cluster.drillbit().getContext().getStoreProvider(),
+        cluster.drillbit().getManager()).put("p1", new ProjectResources.Project(
+            "p1", "Models", null, null, owner, false, null, null,
+            null, null, null, null, null, false, 1L, 1L, null, null, 0L));
+  }
 
   /** A registration pointing at the seeded saved query, stored and returned. */
   private ModelRegistration register(String trainingQuery) {
@@ -748,6 +761,73 @@ public class TestDriftMonitor extends ClusterTest {
         point.detail.contains("re-baseline"));
     // Still no SQL: only the refusal's own wording is shareable, not the query.
     assertFalse(point.detail, point.detail.contains("carols_table"));
+  }
+
+  // ------------------------------------------------ access revoked since registration
+
+  /**
+   * A model goes on executing its scoring target's SQL as {@code registeredBy} and
+   * handing the resulting profile to the project's remaining members, for as long as the
+   * registration exists. Losing project access has to stop that, the way the runner takes
+   * a workflow out of service when its owner loses access.
+   */
+  @Test
+  public void aModelWhoseUserLostProjectAccessIsTakenOutOfService() throws Exception {
+    ModelRegistration m = register(null);
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    // alice is removed from the project: she is neither its owner nor an editor.
+    seedProject("mallory");
+
+    ModelRegistration after = monitor.check(m);
+
+    assertEquals(ModelRegistration.HealthState.OWNER_LOST_ACCESS, after.healthState);
+    assertEquals(ModelRegistration.HealthState.OWNER_LOST_ACCESS,
+        stores().models().get(m.id).healthState);
+    assertTrue("nothing may be executed as a user who lost access", queries.users.isEmpty());
+    assertNull(after.driftPsi);
+    assertNull(after.driftByFeature);
+
+    DriftSeries.Point last = series(m).points.get(series(m).points.size() - 1);
+    assertEquals(ModelRegistration.HealthState.OWNER_LOST_ACCESS, last.state);
+    assertNull(last.psi);
+    assertTrue("the point must name who lost access: " + last.detail,
+        last.detail.contains("alice"));
+
+    // And it stays out of service rather than being retried every interval.
+    assertFalse(DriftMonitor.isDue(stores().models().get(m.id), System.currentTimeMillis()));
+    assertEquals(0, monitor.checkDue(System.currentTimeMillis()));
+  }
+
+  @Test
+  public void aModelWhoseProjectIsGoneIsTakenOutOfServiceToo() throws Exception {
+    ModelRegistration m = register(null);
+    m.projectId = "purged";
+    stores().models().put(m.id, m);
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+
+    assertEquals(ModelRegistration.HealthState.OWNER_LOST_ACCESS,
+        monitor.check(m).healthState);
+    assertTrue(queries.users.isEmpty());
+  }
+
+  @Test
+  public void aMemberCanTakeOverAModelWhoseUserLostAccess() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    seedProject("mallory");
+    assertEquals(ModelRegistration.HealthState.OWNER_LOST_ACCESS,
+        monitor.check(m).healthState);
+
+    // Re-baselining as a member reassigns registeredBy, which is what puts the model
+    // back in service; the next check runs as the new user.
+    queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    ModelRegistration taken = monitor.rebaseline(stores().models().get(m.id),
+        TRAINING_SQL, "mallory");
+    assertEquals(ModelRegistration.HealthState.STABLE, taken.healthState);
+    assertEquals("mallory", taken.registeredBy);
+    // Back in service: the sweep will pick it up again once the interval has passed.
+    assertTrue(DriftMonitor.isDue(stores().models().get(m.id),
+        System.currentTimeMillis() + DriftMonitor.CHECK_INTERVAL_MILLIS + 1000));
   }
 
   @Test

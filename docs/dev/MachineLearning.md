@@ -118,6 +118,22 @@ The health states are:
 | `not-monitored` | No scoring target, so there is nothing to profile. |
 | `schema-changed` | A baseline feature has no comparable counterpart in the scoring target's result. |
 | `file-missing` | The model file no longer resolves. A drift check stores it; a read overlays it. |
+| `owner-lost-access` | `registeredBy` is no longer a member of the project, so monitoring is out of service. |
+
+`owner-lost-access` is the model-side analogue of a workflow's `owner_lost_access`. A model
+executes its scoring target's SQL as `registeredBy` and hands the resulting profile to whoever can
+read the project, so a `registeredBy` who is no longer a member of the project must not go on doing
+either. A check establishes membership through `ModelStores.stillAMember` before it does anything
+else, including probing the model file, and a model in this state is never due, so it is marked once
+rather than once per interval. The marking is what a check does rather than what a read overlays,
+for the same reason `file-missing` is stored: the project health badge reads the store.
+
+Membership is project write access, because that is what registering took. Getting the model back
+into service means taking it over: a re-baseline reassigns `registeredBy` to the caller and resets
+the state, and so does an edit to the training query or the scoring target. The series carries one
+point naming the user who lost access and saying so, and the state contributes `warn` to the health
+badge rather than `alert`, since Drill not measuring is a different thing from a model having
+drifted. There is nothing to diagnose: the Models tab says what happened and what to do.
 
 A model with no scoring target sits in `not-monitored` for as long as that is true. It scores
 through `predict()` like any other; there is simply no input to profile and so no drift to report.
@@ -291,8 +307,8 @@ scheduled workflow on that Drillbit behind a feature they have nothing to do wit
 a time; a tick that finds the previous sweep still going skips.
 
 `DriftMonitor.checkDue` picks the models whose last check has aged out of
-`CHECK_INTERVAL_MILLIS`, which is 6 hours. A model with no scoring target, or one explicitly in
-`not-monitored`, is never due. Due models are sorted stalest first, with never-checked ones ahead of
+`CHECK_INTERVAL_MILLIS`, which is 6 hours. A model with no scoring target, or one in
+`not-monitored` or `owner-lost-access`, is never due. Due models are sorted stalest first, with never-checked ones ahead of
 everything, so a registry that is chronically over budget runs late rather than starving its tail.
 
 At most `MAX_MODELS_PER_SWEEP`, which is 20, are attempted per sweep. The budget counts attempts
@@ -395,7 +411,7 @@ Model states map to levels like this:
 | State | Level |
 |---|---|
 | `drifting` | `alert` |
-| `degraded`, `learned-baseline`, `schema-changed`, `file-missing` | `warn` |
+| `degraded`, `learned-baseline`, `schema-changed`, `file-missing`, `owner-lost-access` | `warn` |
 | `stable`, `not-monitored` | nothing |
 
 `not-monitored` contributes nothing because an unmonitored model is a choice rather than a fault.

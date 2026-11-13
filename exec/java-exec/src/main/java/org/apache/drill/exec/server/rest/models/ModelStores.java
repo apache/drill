@@ -17,6 +17,7 @@
  */
 package org.apache.drill.exec.server.rest.models;
 
+import org.apache.drill.exec.server.rest.ProjectResources;
 import org.apache.drill.exec.server.rest.SavedQueryResources;
 import org.apache.drill.exec.server.rest.workflow.Workflow;
 import org.apache.drill.exec.store.sys.PersistentStore;
@@ -109,6 +110,23 @@ public class ModelStores {
     return store(WORKFLOWS, Workflow.class);
   }
 
+
+  /**
+   * Whether {@code user} may still have a model's monitoring run as them: registration
+   * needs project write access, so losing it is losing the right to have SQL executed
+   * and a profile of its result published under that identity. Mirrors the membership
+   * test {@code WorkflowRunner} applies to a scheduled workflow's owner. False for a
+   * project that is missing, purged or in the trash.
+   */
+  public boolean stillAMember(String projectId, String user) {
+    if (projectId == null || user == null) {
+      return false;
+    }
+    ProjectResources.Project project =
+        ProjectResources.openStore(provider, workManager).get(projectId);
+    return project != null && project.getDeletedAt() <= 0
+        && ProjectResources.canWrite(project, user);
+  }
 
   /**
    * A scoring target resolved to the SQL it reads and the user who wrote it. The owner

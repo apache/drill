@@ -67,6 +67,11 @@ const gone: ModelRegistration = {
   healthState: 'file-missing',
 };
 
+/** Monitored as a user who is no longer in the project. */
+const orphaned: ModelRegistration = {
+  ...churn, id: 'm5', name: 'Orphan', healthState: 'owner-lost-access', registeredBy: 'alice',
+};
+
 /** One threshold overridden, the other left on its shipped default. */
 const halfTuned: ModelRegistration = {
   ...churn, id: 'm4', name: 'Tenure', healthState: 'degraded', driftPsi: 0.21,
@@ -162,7 +167,7 @@ describe('ProjectModelsPage', () => {
   beforeEach(() => {
     currentUser = { username: 'me', isAdmin: false, authEnabled: true };
     vi.clearAllMocks();
-    listModels.mockResolvedValue([churn, fresh, gone, halfTuned]);
+    listModels.mockResolvedValue([churn, fresh, gone, halfTuned, orphaned]);
     getDriftSeries.mockResolvedValue(series);
     updateModel.mockImplementation(async (_id, m) => m);
     deleteModel.mockResolvedValue(undefined);
@@ -301,6 +306,15 @@ describe('ProjectModelsPage', () => {
     renderPage('/projects/p1/models?model=nope');
     expect(await screen.findByText('Churn')).toBeInTheDocument();
     expect(screen.queryByTestId('model-detail')).toBeNull();
+  });
+
+  it('explains a model whose monitoring user left the project and how to take it over', async () => {
+    renderPage();
+    await select('Orphan');
+    const panel = await screen.findByTestId('model-detail');
+    expect(screen.getAllByText('Owner lost access').length).toBeGreaterThan(0);
+    expect(panel).toHaveTextContent(/alice is no longer a member of this project/i);
+    expect(panel).toHaveTextContent(/re-baseline/i);
   });
 
   it('renders a "File missing" state offering Replace model file', async () => {

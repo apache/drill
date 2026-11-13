@@ -46,6 +46,7 @@ const HEALTH: Record<ModelHealthState, { label: string; color: string }> = {
   'not-monitored': { label: 'Not monitored', color: 'default' },
   'schema-changed': { label: 'Schema changed', color: 'volcano' },
   'file-missing': { label: 'File missing', color: 'red' },
+  'owner-lost-access': { label: 'Owner lost access', color: 'volcano' },
 };
 
 const RETRAIN_DISABLED = 'Retrain is unavailable because no fitting script is attached to this '
@@ -422,6 +423,17 @@ export default function ProjectModelsPage() {
                   + 'baseline. That is a weaker reference than training data: it already contains '
                   + 'whatever drift had happened by then. Register the training query and re-baseline '
                   + 'for a reference that means something.'}
+              />
+            )}
+            {selected.healthState === 'owner-lost-access' && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="Monitoring is stopped"
+                description={`${selected.registeredBy} is no longer a member of this project, and `
+                  + 'a model is monitored as the user who registered it, so nothing runs its '
+                  + 'scoring query any more. Re-baseline it to monitor it as yourself.'}
               />
             )}
             {selected.healthState === 'schema-changed' && (

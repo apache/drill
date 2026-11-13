@@ -69,14 +69,16 @@ Exported for tests alongside the default export: `canWriteProject`, `parseModelP
 
 **Health pills.** One `Tag` per state, in a `HEALTH` map that has to stay in step with
 `ModelRegistration.HealthState` on the server: Stable (green), Degraded (orange), Drifting (red),
-Learned baseline (blue), Not monitored (default), Schema changed (volcano), File missing (red). A
-missing `healthState` falls back to Not monitored.
+Learned baseline (blue), Not monitored (default), Schema changed (volcano), File missing (red),
+Owner lost access (volcano). A missing `healthState` falls back to Not monitored.
 
-**State banners.** Three states explain themselves above the provenance table. File missing says
+**State banners.** Four states explain themselves above the provenance table. File missing says
 nothing can score until the file is back and points at Replace model file. Learned baseline says the
 baseline came from live scoring data, which already contains whatever drift had happened by then,
 and suggests registering the training query and re-baselining. Schema changed says drift cannot be
-measured until the columns line up again.
+measured until the columns line up again. Owner lost access names the `registeredBy` user who is no
+longer a member of the project, says that is why nothing runs the scoring query any more, and points
+at Re-baseline, which reassigns the registration to the clicking user and puts it back in service.
 
 **Thresholds are annotated per value.** The provenance table prints each of the degraded and
 drifting thresholds with "(shipped default)" or "(overridden)" beside it, because a null threshold

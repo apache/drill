@@ -24,7 +24,8 @@ export type ModelHealthState =
   | 'learned-baseline'
   | 'not-monitored'
   | 'schema-changed'
-  | 'file-missing';
+  | 'file-missing'
+  | 'owner-lost-access';
 
 /** What runs `predict()` with the model. */
 export type ScoringTargetType = 'savedQuery' | 'workflow';

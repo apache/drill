@@ -191,7 +191,8 @@ public class ProjectHealthResources {
     if (ModelRegistration.HealthState.DEGRADED.equals(state)
         || ModelRegistration.HealthState.LEARNED_BASELINE.equals(state)
         || ModelRegistration.HealthState.SCHEMA_CHANGED.equals(state)
-        || ModelRegistration.HealthState.FILE_MISSING.equals(state)) {
+        || ModelRegistration.HealthState.FILE_MISSING.equals(state)
+        || ModelRegistration.HealthState.OWNER_LOST_ACCESS.equals(state)) {
       return WARN;
     }
     // Unrecognised states contribute nothing; they must never raise an alert.

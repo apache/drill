@@ -49,8 +49,15 @@ public class ModelRegistration {
     public static final String NOT_MONITORED = "not-monitored";
     /** The scoring target no longer produces the baseline's columns. */
     public static final String SCHEMA_CHANGED = "schema-changed";
-    /** The model file does not resolve; computed at read time, never stored. */
+    /** The model file does not resolve. A drift check stores it; a read overlays it. */
     public static final String FILE_MISSING = "file-missing";
+    /**
+     * The user this model is monitored as is no longer a member of its project, so
+     * monitoring is out of service. The analogue of a workflow's
+     * {@code owner_lost_access}: nothing may go on executing a scoring target's SQL as
+     * a user whose access was revoked. A re-baseline by a member takes it over.
+     */
+    public static final String OWNER_LOST_ACCESS = "owner-lost-access";
 
     private HealthState() {
     }

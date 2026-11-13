@@ -147,9 +147,12 @@ public class TestProjectHealth extends ClusterTest {
     String c = seedProject(ME);
     seedModel(c, ModelRegistration.HealthState.SCHEMA_CHANGED);
     seedModel(c, ModelRegistration.HealthState.FILE_MISSING);
+    // A model taken out of service because its user left the project is the same kind of
+    // signal: Drill is not measuring, which is not the model having drifted.
+    seedModel(c, ModelRegistration.HealthState.OWNER_LOST_ACCESS);
     JsonNode h = health(c);
     assertEquals("warn", h.get("level").asText());
-    assertEquals("2 models need attention", h.get("summary").asText());
+    assertEquals("3 models need attention", h.get("summary").asText());
   }
 
   @Test
