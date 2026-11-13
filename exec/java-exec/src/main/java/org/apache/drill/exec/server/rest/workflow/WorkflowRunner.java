@@ -498,6 +498,12 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
 
   @Override
   public String summarize(String prompt, int maxChars, String user) throws Exception {
+    return summarize(prompt, maxChars, user, AI_SUMMARY_FEATURE);
+  }
+
+  @Override
+  public String summarize(String prompt, int maxChars, String user, String feature)
+      throws Exception {
     LlmConfig config = aiConfig();
     if (config == null) {
       throw new IllegalStateException(
@@ -538,18 +544,19 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
       throw e;
     } finally {
       recordSummaryEvent(config, user, prompt, result, observed, failure,
-          System.currentTimeMillis() - start);
+          System.currentTimeMillis() - start, feature);
     }
   }
 
   /** Writes one AiEvent for an ai_summary call. Best-effort: analytics never fail the run. */
   private static void recordSummaryEvent(LlmConfig config, String user, String prompt,
-      LlmCallResult result, Integer[] observed, Exception failure, long durationMs) {
+      LlmCallResult result, Integer[] observed, Exception failure, long durationMs,
+      String feature) {
     try {
       AiEvent event = new AiEvent();
       event.ts = AiEventLogger.nowIso();
       event.user = (user == null || user.isEmpty()) ? "anonymous" : user;
-      event.feature = AI_SUMMARY_FEATURE;
+      event.feature = (feature == null || feature.isEmpty()) ? AI_SUMMARY_FEATURE : feature;
       event.source = "server";
       event.provider = config != null ? config.getProvider() : null;
       event.model = config != null ? config.getModel() : null;

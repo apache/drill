@@ -29,7 +29,6 @@ import org.apache.drill.exec.server.rest.workflow.WorkflowPermissions;
 import org.apache.drill.exec.server.rest.workflow.WorkflowRun;
 import org.apache.drill.exec.server.rest.workflow.WorkflowRunner;
 import org.apache.drill.exec.server.rest.workflow.WorkflowServices;
-import org.apache.drill.exec.server.rest.workflow.WorkflowStores;
 import org.apache.drill.exec.store.sys.PersistentStore;
 import org.apache.drill.exec.store.sys.PersistentStoreProvider;
 import org.apache.drill.exec.work.WorkManager;
@@ -47,6 +46,8 @@ import jakarta.ws.rs.core.Response;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -75,17 +76,25 @@ public class DiagnosisResources {
   /** Long enough for a paragraph and a remedy, short enough to read on a card. */
   static final int MAX_CHARS = 1500;
 
+  /** The feature slug a diagnosis's provider call is recorded under in /ai-analytics. */
+  static final String DIAGNOSIS_FEATURE = "failure_diagnosis";
+
   /** How many diagnoses are kept. Bounded so a flapping cluster cannot grow it forever. */
   static final int MAX_CACHED = 500;
 
   /**
-   * Diagnoses already produced, keyed by object kind, object id and a hash of the error
-   * text behind it, so a changed error is diagnosed afresh and an unchanged one is not
-   * paid for twice. Deliberately in memory: a restart simply re-diagnoses, and nothing
-   * here is worth a store write or the error text sitting in ZooKeeper.
+   * Diagnoses already produced, keyed by object kind, object id, whether query data was
+   * shared when it was produced, and a hash of the error text behind it. A changed error
+   * is diagnosed afresh, an unchanged one is not paid for twice, and a diagnosis made
+   * under one data-sharing setting is never served under the other: a rich answer must
+   * not outlive the policy that allowed it, and a thin one must not be pinned after an
+   * administrator allows more. Deliberately in memory: a restart simply re-diagnoses,
+   * and nothing here is worth a store write or the error text sitting in ZooKeeper.
+   *
+   * <p>Access-ordered, so at the bound it is the coldest entry that goes.
    */
   private static final Map<String, String> CACHE =
-      new LinkedHashMap<String, String>(16, 0.75f, false) {
+      new LinkedHashMap<String, String>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
           return size() > MAX_CACHED;
@@ -147,22 +156,40 @@ public class DiagnosisResources {
     if (!WORKFLOW.equals(request.kind) && !MODEL.equals(request.kind)) {
       return error(Response.Status.BAD_REQUEST, "A kind of workflow or model is required");
     }
-    WorkflowRunner runner = WorkflowRunner.getInstance();
-    if (runner == null) {
+    Diagnoser diagnoser = diagnoser();
+    if (diagnoser == null) {
       // Nothing to call the provider with; the run log still shows the raw error.
       return Response.ok(new Diagnosis("", false)).build();
     }
-    Diagnoser diagnoser = new Diagnoser(
-        new ModelStores(storeProvider, workManager),
-        new WorkflowStores(storeProvider, workManager).runs(),
-        ProjectResources.openStore(storeProvider, workManager),
-        runner);
     try {
       return Response.ok(diagnoser.diagnose(
           request.kind, request.id, principal.getName(), principal.isAdminUser())).build();
     } catch (WebApplicationException e) {
       return e.getResponse();
     }
+  }
+
+  /**
+   * The diagnoser this request runs through, or null when the workflow runner is not up
+   * and there is nothing to call a provider with. Overridden in tests to inject a fake
+   * provider; the stores themselves are the real ones either way.
+   */
+  Diagnoser diagnoser() {
+    WorkflowRunner runner = WorkflowRunner.getInstance();
+    if (runner == null) {
+      return null;
+    }
+    // The runner's own store, not a fresh WorkflowStores: PersistentStoreConfig's
+    // hashCode folds in fresh Jackson reader and writer identities, so every new
+    // WorkflowStores misses the caching provider and opens another store object. Over
+    // a write-disabled local provider that is a NoWriteLocalStore holding no runs at
+    // all, and the diagnosis would quietly find no failure. This is the store the
+    // runner writes runs through.
+    return new Diagnoser(
+        new ModelStores(storeProvider, workManager),
+        runner.stores().runs(),
+        ProjectResources.openStore(storeProvider, workManager),
+        runner);
   }
 
   /** Drops every cached diagnosis. For tests. */
@@ -208,7 +235,10 @@ public class DiagnosisResources {
         return new Diagnosis("", false);
       }
 
-      String key = cacheKey(kind, id, failure.errorText);
+      // Read before the cache is consulted, because it is part of the key: a diagnosis
+      // produced while query data could be shared must not be served after it cannot.
+      boolean sendData = services.sendDataToAi();
+      String key = cacheKey(kind, id, sendData, failure.errorText);
       synchronized (CACHE) {
         String hit = CACHE.get(key);
         if (hit != null) {
@@ -216,11 +246,10 @@ public class DiagnosisResources {
         }
       }
 
-      boolean sendData = services.sendDataToAi();
       String prompt = buildPrompt(failure, sendData);
       String text;
       try {
-        text = services.summarize(prompt, MAX_CHARS, user);
+        text = services.summarize(prompt, MAX_CHARS, user, DIAGNOSIS_FEATURE);
       } catch (Exception e) {
         // Prospector unconfigured, disabled, or the call failed. The failure itself is
         // still visible in the run log, so the diagnosis degrades rather than breaking
@@ -371,7 +400,11 @@ public class DiagnosisResources {
       return null;
     }
 
-    /** The most recent failed run of a workflow, or null. */
+    /**
+     * The most recent failed run of a workflow, or null. This scans the runs store, and
+     * it runs before the cache is consulted, because the error text it finds is part of
+     * the cache key: a diagnosis cannot be looked up without first reading what broke.
+     */
     private WorkflowRun lastFailedRun(String workflowId) {
       WorkflowRun best = null;
       Iterator<Map.Entry<String, WorkflowRun>> it = runs.getAll();
@@ -442,9 +475,12 @@ public class DiagnosisResources {
     return sb.toString();
   }
 
-  /** kind, id and a hash of the error, so only a changed error buys a new diagnosis. */
-  static String cacheKey(String kind, String id, String errorText) {
-    return kind + ':' + id + ':' + hash(errorText);
+  /**
+   * kind, id, the data-sharing setting and a hash of the error: only a changed error, or
+   * a changed setting, buys a new diagnosis.
+   */
+  static String cacheKey(String kind, String id, boolean sendData, String errorText) {
+    return kind + ':' + id + ':' + (sendData ? "full" : "thin") + ':' + hash(errorText);
   }
 
   private static String hash(String text) {
@@ -457,8 +493,10 @@ public class DiagnosisResources {
         sb.append(String.format("%02x", bytes[i]));
       }
       return sb.toString();
-    } catch (Exception e) {
-      return Integer.toHexString(value.hashCode());
+    } catch (NoSuchAlgorithmException e) {
+      // Every JRE ships SHA-256, and a weaker fallback key would silently make two
+      // different errors share a diagnosis, so there is nothing safe to fall back to.
+      throw new IllegalStateException("SHA-256 is unavailable", e);
     }
   }
 
@@ -478,6 +516,11 @@ public class DiagnosisResources {
     return "expired".equals(workflow.status) || "owner_lost_access".equals(workflow.status);
   }
 
+  /**
+   * Orders two {@code executedAt} stamps. The runner writes them as instants in UTC
+   * ({@code 2026-11-13T02:00:00Z}), which a lexical compare would also order correctly,
+   * but an offset form would not, so they are parsed.
+   */
   private static int compare(String a, String b) {
     if (a == null) {
       return b == null ? 0 : -1;
@@ -485,7 +528,21 @@ public class DiagnosisResources {
     if (b == null) {
       return 1;
     }
+    Instant left = instant(a);
+    Instant right = instant(b);
+    if (left != null && right != null) {
+      return left.compareTo(right);
+    }
     return a.compareTo(b);
+  }
+
+  /** One stamp as an instant, or null when it is not one; the caller then falls back. */
+  private static Instant instant(String text) {
+    try {
+      return Instant.parse(text);
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   private static String blankToNull(String text) {

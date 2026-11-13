@@ -36,6 +36,19 @@ public interface WorkflowServices {
   String summarize(String prompt, int maxChars, String user) throws Exception;
 
   /**
+   * As {@link #summarize(String, int, String)}, but records the call in AI analytics
+   * under the given feature slug so each caller's tokens and cost are attributed to it
+   * rather than lumped under the scheduled summary. Defaults to the 3-arg form, which
+   * keeps a services implementation that does not distinguish features working.
+   *
+   * @param feature the slug the usage event is filed under in /ai-analytics
+   */
+  default String summarize(String prompt, int maxChars, String user, String feature)
+      throws Exception {
+    return summarize(prompt, maxChars, user);
+  }
+
+  /**
    * Whether the administrator allows query data (columns and row values) to be sent to the model.
    * The services layer cannot inspect a prompt string, so any action that calls
    * {@link #summarize} must consult this flag itself; the gate protects ai_summary only.

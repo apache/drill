@@ -408,6 +408,23 @@ public class TestWorkflowRunner extends ClusterTest {
   }
 
   @Test
+  public void summarizeFilesItsUsageUnderTheCallersFeature() throws Exception {
+    registerFake("hello world");
+    configure(FAKE_PROVIDER, true);
+    List<String> lines = captureAiEvents(
+        () -> runner.summarize("prompt text", 100, "alice", "failure_diagnosis"));
+    assertEquals(lines.toString(), 1, lines.size());
+    String line = lines.get(0);
+    // Per-feature cost attribution: a diagnosis is not filed as a scheduled summary.
+    assertTrue(line, line.contains("\"feature\":\"failure_diagnosis\""));
+    assertFalse(line, line.contains("\"feature\":\"workflow_ai_summary\""));
+
+    // No slug named, and it is the scheduled summary's own, as before.
+    lines = captureAiEvents(() -> runner.summarize("prompt text", 100, "alice", null));
+    assertTrue(lines.toString(), lines.get(0).contains("\"feature\":\"workflow_ai_summary\""));
+  }
+
+  @Test
   public void aFailedSummarizeIsStillRecorded() throws Exception {
     configure("no-such-provider", true);
     List<String> lines = captureAiEvents(

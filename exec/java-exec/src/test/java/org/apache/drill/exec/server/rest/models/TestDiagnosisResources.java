@@ -18,6 +18,7 @@
 package org.apache.drill.exec.server.rest.models;
 
 import org.apache.drill.exec.server.rest.ProjectResources;
+import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
 import org.apache.drill.exec.server.rest.SavedQueryResources;
 import org.apache.drill.exec.server.rest.workflow.ActionOutcome;
 import org.apache.drill.exec.server.rest.workflow.Workflow;
@@ -31,6 +32,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -73,6 +75,8 @@ public class TestDiagnosisResources extends ClusterTest {
   /** A provider that records every prompt and answers with a fixed sentence. */
   private static class FakeServices implements WorkflowServices {
     private final List<String> prompts = new ArrayList<>();
+    private final List<String> features = new ArrayList<>();
+    private final List<String> users = new ArrayList<>();
     private boolean sendData = true;
     private Exception failure;
 
@@ -88,7 +92,15 @@ public class TestDiagnosisResources extends ClusterTest {
 
     @Override
     public String summarize(String prompt, int maxChars, String user) throws Exception {
+      return summarize(prompt, maxChars, user, null);
+    }
+
+    @Override
+    public String summarize(String prompt, int maxChars, String user, String feature)
+        throws Exception {
       prompts.add(prompt);
+      features.add(feature);
+      users.add(user);
       if (failure != null) {
         throw failure;
       }
@@ -107,6 +119,24 @@ public class TestDiagnosisResources extends ClusterTest {
     int calls() {
       return prompts.size();
     }
+  }
+
+  /**
+   * The resource itself, with its injected fields filled and the fake provider in place
+   * of the runner, so the endpoint's own validation, store wiring and exception mapping
+   * are what the test exercises.
+   */
+  private DiagnosisResources endpoint(String user, boolean admin, boolean runnerUp) {
+    DiagnosisResources resource = new DiagnosisResources() {
+      @Override
+      Diagnoser diagnoser() {
+        return runnerUp ? fakeDiagnoser(services) : null;
+      }
+    };
+    resource.workManager = cluster.drillbit().getManager();
+    resource.storeProvider = cluster.drillbit().getContext().getStoreProvider();
+    resource.principal = new DrillUserPrincipal(user, admin);
+    return resource;
   }
 
   // ---------------------------------------------------------------- helpers
@@ -131,10 +161,21 @@ public class TestDiagnosisResources extends ClusterTest {
   }
 
   private DiagnosisResources.Diagnoser diagnoser() {
+    return fakeDiagnoser(services);
+  }
+
+  private static DiagnosisResources.Diagnoser fakeDiagnoser(WorkflowServices services) {
     return new DiagnosisResources.Diagnoser(modelStores(), workflowStores().runs(),
         ProjectResources.openStore(cluster.drillbit().getContext().getStoreProvider(),
             cluster.drillbit().getManager()),
         services);
+  }
+
+  private static DiagnosisResources.DiagnosisRequest request(String kind, String id) {
+    DiagnosisResources.DiagnosisRequest req = new DiagnosisResources.DiagnosisRequest();
+    req.kind = kind;
+    req.id = id;
+    return req;
   }
 
   private static String seedProject(String owner) {
@@ -202,6 +243,9 @@ public class TestDiagnosisResources extends ClusterTest {
     assertFalse(d.diagnosis.isEmpty());
     assertEquals(1, services.calls());
     assertTrue(services.lastPrompt().contains(ERROR));
+    // The call is attributed to the clicking user, under its own analytics slug.
+    assertEquals(ME, services.users.get(0));
+    assertEquals(DiagnosisResources.DIAGNOSIS_FEATURE, services.features.get(0));
   }
 
   @Test
@@ -305,5 +349,70 @@ public class TestDiagnosisResources extends ClusterTest {
     DiagnosisResources.Diagnosis none = diagnoser().diagnose("model", drifting.id, ME, false);
     assertEquals("", none.diagnosis);
     assertEquals(1, services.calls());
+  }
+
+  @Test
+  public void turningDataSharingOffDoesNotServeTheRichDiagnosis() {
+    String p = seedProject(ME);
+    String wf = seedFailingWorkflow(p, ERROR);
+    services.sendData = true;
+    assertFalse(diagnoser().diagnose("workflow", wf, ME, false).cached);
+    assertTrue(services.lastPrompt().contains(ERROR));
+
+    // An administrator turns data sharing off. The error has not changed, but a
+    // diagnosis derived from it must not be served under the new policy.
+    services.sendData = false;
+    DiagnosisResources.Diagnosis thin = diagnoser().diagnose("workflow", wf, ME, false);
+    assertFalse(thin.cached);
+    assertEquals(2, services.calls());
+    assertFalse(services.lastPrompt(), services.lastPrompt().contains(ERROR));
+    assertFalse(thin.diagnosis.isEmpty());
+
+    // Each setting keeps its own entry, so neither is re-paid for and neither leaks
+    // into the other: a second click under either one is answered from cache.
+    assertTrue(diagnoser().diagnose("workflow", wf, ME, false).cached);
+    services.sendData = true;
+    assertTrue(diagnoser().diagnose("workflow", wf, ME, false).cached);
+    assertEquals(2, services.calls());
+  }
+
+  @Test
+  public void endpointAnswersWithHttpStatuses() {
+    String p = seedProject(ME);
+    String wf = seedFailingWorkflow(p, ERROR);
+
+    Response ok = endpoint(ME, false, true).diagnose(request("workflow", wf));
+    assertEquals(200, ok.getStatus());
+    assertFalse(((DiagnosisResources.Diagnosis) ok.getEntity()).diagnosis.isEmpty());
+
+    // An unconfigured or disabled Prospector is a 200 with an empty diagnosis, not a 500.
+    // A workflow of its own, since the one above now has a diagnosis cached.
+    String unconfigured = seedFailingWorkflow(p, "Table not found: orders");
+    services.failure = new IllegalStateException("Prospector is not configured");
+    Response empty = endpoint(ME, false, true).diagnose(request("workflow", unconfigured));
+    assertEquals(200, empty.getStatus());
+    assertEquals("", ((DiagnosisResources.Diagnosis) empty.getEntity()).diagnosis);
+    services.failure = null;
+
+    // No runner, so nothing to call a provider with: still a 200, still empty.
+    Response noRunner = endpoint(ME, false, false).diagnose(request("workflow", wf));
+    assertEquals(200, noRunner.getStatus());
+    assertEquals("", ((DiagnosisResources.Diagnosis) noRunner.getEntity()).diagnosis);
+
+    // The refusal the Diagnoser throws becomes an HTTP status, not a 500.
+    String theirs = seedProject("bob");
+    String theirWorkflow = seedFailingWorkflow(theirs, ERROR);
+    int before = services.calls();
+    Response forbidden = endpoint("intruder", false, true).diagnose(request("workflow", theirWorkflow));
+    assertEquals(403, forbidden.getStatus());
+    assertEquals(before, services.calls());
+
+    Response missing = endpoint(ME, false, true).diagnose(request("workflow", "no-such-id"));
+    assertEquals(404, missing.getStatus());
+
+    assertEquals(400, endpoint(ME, false, true).diagnose(request("workflow", null)).getStatus());
+    assertEquals(400, endpoint(ME, false, true).diagnose(request("", wf)).getStatus());
+    assertEquals(400, endpoint(ME, false, true).diagnose(request("saved-query", wf)).getStatus());
+    assertEquals(400, endpoint(ME, false, true).diagnose(null).getStatus());
   }
 }
