@@ -28,6 +28,7 @@ import org.apache.drill.common.logical.StoragePluginConfig;
 import org.apache.drill.exec.exception.StoreException;
 import org.apache.drill.exec.server.rest.ProjectSchemaCache.ProjectSchemaCacheEntry;
 import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
+import org.apache.drill.exec.server.rest.models.ModelStores;
 import org.apache.drill.exec.store.StoragePluginRegistry;
 import org.apache.drill.exec.store.dfs.FileSystemConfig;
 import org.apache.drill.exec.store.dfs.WorkspaceConfig;
@@ -833,6 +834,9 @@ public class ProjectResources {
       // Conversations first, every member's: a failure leaves a retryable project rather
       // than private transcripts with no project to find them through.
       ConversationStore.get(storeProvider, workManager).deleteForProject(id);
+      // Registrations go with the project; the model files they name do not, since
+      // Drill did not create them. Only purge drops them: trashing is reversible.
+      ModelStores.get(storeProvider, workManager).deleteForProject(id);
       store.delete(id);
       schemaCache().removeProject(id);
       return Response.ok(new MessageResponse("Project permanently deleted")).build();
