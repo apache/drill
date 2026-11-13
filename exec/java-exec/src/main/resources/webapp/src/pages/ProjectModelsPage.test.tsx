@@ -20,7 +20,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ProjectModelsPage, {
-  canWriteProject, downloadFileName, isDiagnosable, parseModelPath,
+  canWriteProject, downloadFileName, downloadRefusal, isDiagnosable, parseModelPath,
 } from './ProjectModelsPage';
 import type { DriftSeries, ModelRegistration } from '../types/model';
 import type { Project } from '../types';
@@ -348,6 +348,9 @@ describe('downloadFileName', () => {
     expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`', { healthState: 'file-missing' }),
       'p1', upload)).toBeNull();
   });
+  it('serves a path that differs from the target only in case', () => {
+    expect(downloadFileName(at('DFS.`Uploads`.`p1/churn.pmml`'), 'p1', upload)).toBe('churn.pmml');
+  });
   it('refuses when no upload target is configured', () => {
     expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`'), 'p1', { configured: false })).toBeNull();
     expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`'), 'p1', undefined)).toBeNull();
@@ -407,5 +410,25 @@ describe('canWriteProject', () => {
   it('refuses when the user or the project is still loading', () => {
     expect(canWriteProject(undefined, project)).toBe(false);
     expect(canWriteProject(owner, undefined)).toBe(false);
+  });
+});
+
+describe('downloadRefusal', () => {
+  it('says the file is gone for a missing file', () => {
+    expect(downloadRefusal({ ...churn, healthState: 'file-missing' }, { configured: true }))
+      .toMatch(/no longer resolves/i);
+  });
+  it('does not claim the file is outside the folder while the target is unknown', () => {
+    // In flight, failed, or nothing configured: all three land here, and a model that is in
+    // the upload folder must not be told it is somewhere else.
+    for (const upload of [undefined, { configured: false }]) {
+      const text = downloadRefusal(churn, upload);
+      expect(text).toMatch(/could not read this cluster\u2019s upload target/i);
+      expect(text).not.toMatch(/is not in it/i);
+    }
+  });
+  it('names the path when the target is known and the file is elsewhere', () => {
+    expect(downloadRefusal({ ...churn, modelPath: 'dfs.`models`.`x.pmml`' }, { configured: true }))
+      .toMatch(/dfs\.`models`\.`x\.pmml` is not in it/);
   });
 });

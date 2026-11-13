@@ -102,7 +102,10 @@ export function downloadFileName(
     return null;
   }
   const parsed = parseModelPath(model.modelPath);
-  if (!parsed || parsed.plugin !== upload.plugin || parsed.workspace !== upload.workspace) {
+  // Drill resolves schema names case-insensitively, so a path registered as `DFS` against a
+  // `dfs` target names the same workspace and is servable.
+  const same = (a: string, b?: string | null) => a.toLowerCase() === (b || '').toLowerCase();
+  if (!parsed || !same(parsed.plugin, upload.plugin) || !same(parsed.workspace, upload.workspace)) {
     return null;
   }
   const prefix = `${projectId}/`;
@@ -126,6 +129,26 @@ export function isDiagnosable(model: ModelRegistration, points: DriftPoint[]): b
   }
   const last = points.length ? points[points.length - 1] : undefined;
   return last?.state === 'not-measured';
+}
+
+/**
+ * Why a model's file cannot be downloaded. The unknown-target branch matters: until
+ * `getUploadStatus` answers, and if it fails or reports nothing configured, a file that is in
+ * the upload folder must not be told it is somewhere else.
+ */
+export function downloadRefusal(
+  model: ModelRegistration,
+  upload: { configured: boolean } | undefined
+): string {
+  if (model.healthState === 'file-missing') {
+    return 'The model file no longer resolves, so there is nothing to download.';
+  }
+  if (!upload?.configured) {
+    return 'Drill could not read this cluster\u2019s upload target, so it cannot serve the file. '
+      + 'Fetch it from its own workspace instead.';
+  }
+  return `Drill can only serve a file from this project\u2019s upload folder, and ${model.modelPath} `
+    + 'is not in it. Fetch it from its own workspace instead.';
 }
 
 function when(ts?: number | null): string {
@@ -186,7 +209,7 @@ export default function ProjectModelsPage() {
   const [drifting, setDrifting] = useState<number | null>(null);
   const [diagnosis, setDiagnosis] = useState<string | undefined>();
 
-  const { data: upload } = useQuery({ queryKey: ['upload-status'], queryFn: getUploadStatus });
+  const { data: upload } = useQuery({ queryKey: ['uploadStatus'], queryFn: getUploadStatus });
 
   const { data: models = [], isLoading } = useQuery({
     queryKey: ['models', projectId],
@@ -291,10 +314,6 @@ export default function ProjectModelsPage() {
   };
 
   const downloadName = selected ? downloadFileName(selected, projectId, upload) : null;
-  const downloadRefusal = selected?.healthState === 'file-missing'
-    ? 'The model file no longer resolves, so there is nothing to download.'
-    : `Drill can only serve a file from this project\u2019s upload folder, and ${selected?.modelPath} `
-      + 'is not in it. Fetch it from its own workspace instead.';
 
   const featureRows = useMemo(() => Object.entries(selected?.driftByFeature || {})
     .map(([feature, value]) => ({ key: feature, feature, psi: value }))
@@ -426,7 +445,7 @@ export default function ProjectModelsPage() {
                 {psi(selected.driftPsi)}
               </Descriptions.Item>
               <Descriptions.Item label="Thresholds">
-{/* Annotated per value: one override must not relabel the other's shipped default. */}
+                {/* Annotated per value: one override must not relabel the other's default. */}
                 {`degraded ${selected.thresholdDegraded ?? DEFAULT_THRESHOLD_DEGRADED}`}
                 <Text type="secondary">
                   {selected.thresholdDegraded == null ? ' (shipped default)' : ' (overridden)'}
@@ -483,7 +502,7 @@ export default function ProjectModelsPage() {
               {downloadName ? (
                 <Button href={downloadProjectFileUrl(projectId || '', downloadName)}>Download</Button>
               ) : (
-                <Tooltip title={downloadRefusal} mouseEnterDelay={0}>
+                <Tooltip title={downloadRefusal(selected, upload)} mouseEnterDelay={0}>
                   <span>
                     <Button disabled>Download</Button>
                   </span>
