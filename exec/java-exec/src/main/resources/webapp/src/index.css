@@ -2617,6 +2617,72 @@ a.shell-breadcrumb-segment:hover,
   align-items: center;
 }
 
+.project-tile-health {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md, 8px);
+  border: 0.5px solid currentColor;
+  border-left-width: 3px;
+  font-size: 12px;
+  cursor: default;
+}
+
+.project-tile-health.is-alert {
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 10%, transparent);
+}
+
+.project-tile-health.is-warn {
+  color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+}
+
+.project-tile-health-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--color-text);
+}
+
+.project-tile-health-summary .anticon {
+  color: inherit;
+  align-self: center;
+}
+
+.project-tile-health-level {
+  font-weight: 600;
+}
+
+.project-tile-health.is-alert .project-tile-health-level { color: var(--color-error); }
+.project-tile-health.is-warn .project-tile-health-level { color: var(--color-warning); }
+
+.project-tile-health-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.project-tile-health-item {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--color-primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.project-tile-health-item:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
+  border-radius: 2px;
+}
+
 .project-tile-description {
   font-size: 12.5px;
   line-height: 1.4;

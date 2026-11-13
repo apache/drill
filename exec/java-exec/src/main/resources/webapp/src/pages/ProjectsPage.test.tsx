@@ -16,11 +16,12 @@
  * limitations under the License.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppChromeProvider } from '../contexts/AppChromeContext';
 import ProjectsPage from './ProjectsPage';
+import { listProjectHealth } from '../api/projects';
 import type { Project } from '../types';
 
 const project = {
@@ -37,6 +38,7 @@ vi.mock('../api/projects', () => ({
   restoreProject: vi.fn(),
   updateProject: vi.fn(),
   toggleFavorite: vi.fn(),
+  listProjectHealth: vi.fn(async () => []),
 }));
 
 function Location() {
@@ -62,5 +64,92 @@ describe('ProjectsPage', () => {
 
     fireEvent.click(await screen.findByText('Alpha Project'));
     expect(screen.getByTestId('location')).toHaveTextContent('/projects/p1/chat');
+  });
+
+  function renderPage() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AppChromeProvider>
+          <MemoryRouter
+            initialEntries={['/projects']}
+            future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+          >
+            <ProjectsPage />
+            <Location />
+          </MemoryRouter>
+        </AppChromeProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  const driftEntry = {
+    projectId: 'p1',
+    level: 'alert' as const,
+    summary: '1 model drifting, 1 workflow failing',
+    items: [
+      { kind: 'model', id: 'm1', label: 'churn model', link: '/projects/p1/models?model=m1' },
+      { kind: 'workflow', id: 'w1', label: 'nightly load', link: '/projects/p1/workflows/w1' },
+    ],
+  };
+
+  it('shows no health mark on a clean project', async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([
+      { projectId: 'p1', level: 'ok', summary: '', items: [] },
+    ]);
+    renderPage();
+    await screen.findByText('Alpha Project');
+    await waitFor(() => expect(listProjectHealth).toHaveBeenCalled());
+    expect(document.querySelector('.project-tile-health')).toBeNull();
+  });
+
+  it('shows an alert ribbon naming what is wrong on a project with a drifting model', async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([driftEntry]);
+    renderPage();
+    const ribbon = await screen.findByText('1 model drifting, 1 workflow failing');
+    const box = ribbon.closest('.project-tile-health') as HTMLElement;
+    expect(box).toHaveClass('is-alert');
+    expect(box).toHaveTextContent('Needs attention');
+  });
+
+  it('shows a warn ribbon for a degraded project', async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([
+      { ...driftEntry, level: 'warn', summary: '1 workflow degraded', items: [] },
+    ]);
+    renderPage();
+    const box = (await screen.findByText('1 workflow degraded')).closest('.project-tile-health');
+    expect(box).toHaveClass('is-warn');
+    expect(box).toHaveTextContent('Degraded');
+  });
+
+  it("navigates to the project's Models tab when the model ribbon is clicked", async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([driftEntry]);
+    renderPage();
+    fireEvent.click(await screen.findByText('churn model'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/projects/p1/models');
+    expect(screen.getByTestId('location')).not.toHaveTextContent('/chat');
+  });
+
+  it("navigates to the workflow's run log when the workflow ribbon is clicked", async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([driftEntry]);
+    renderPage();
+    fireEvent.click(await screen.findByText('nightly load'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/projects/p1/workflows/w1');
+  });
+
+  it('activates a ribbon item from the keyboard without opening the project', async () => {
+    vi.mocked(listProjectHealth).mockResolvedValue([driftEntry]);
+    renderPage();
+    const item = await screen.findByText('churn model');
+    fireEvent.keyDown(item, { key: 'Enter' });
+    expect(screen.getByTestId('location')).not.toHaveTextContent('/chat');
+  });
+
+  it('renders the tiles when the health request fails', async () => {
+    vi.mocked(listProjectHealth).mockRejectedValue(new Error('boom'));
+    renderPage();
+    expect(await screen.findByText('Alpha Project')).toBeInTheDocument();
+    await waitFor(() => expect(listProjectHealth).toHaveBeenCalled());
+    expect(document.querySelector('.project-tile-health')).toBeNull();
   });
 });

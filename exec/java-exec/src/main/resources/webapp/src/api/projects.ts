@@ -24,6 +24,31 @@ export interface ProjectsResponse {
   projects: Project[];
 }
 
+export interface ProjectHealthItem {
+  kind: string;
+  id: string;
+  label: string;
+  /** Client-side route, already built by the server. */
+  link: string;
+}
+
+export interface ProjectHealth {
+  projectId: string;
+  level: 'ok' | 'warn' | 'alert';
+  /** Finished human copy; empty when level is ok. */
+  summary: string;
+  items: ProjectHealthItem[];
+}
+
+/**
+ * Per-project attention signal (drifting models, failing workflows), computed for the caller.
+ * Projects the caller cannot read are omitted.
+ */
+export async function listProjectHealth(): Promise<ProjectHealth[]> {
+  const response = await apiClient.get<ProjectHealth[]>(`${PROJECTS_BASE}/health`);
+  return response.data;
+}
+
 /**
  * Fetch all projects accessible by the current user
  */

@@ -47,6 +47,8 @@ import {
   CodeOutlined,
   BarChartOutlined,
   DashboardOutlined,
+  ExclamationCircleFilled,
+  WarningFilled,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -57,6 +59,8 @@ import {
   updateProject,
   getFavorites,
   toggleFavorite,
+  listProjectHealth,
+  type ProjectHealth,
 } from '../api/projects';
 import type { Project } from '../types';
 import { ExportImportModal } from '../components/project';
@@ -113,13 +117,15 @@ interface ProjectTileProps {
   project: Project;
   cover: CoverStyle;
   isFavorite: boolean;
+  health?: ProjectHealth;
   onOpen: () => void;
+  onOpenHealthItem: (link: string) => void;
   onToggleFavorite: () => void;
   onEdit: (e: React.MouseEvent) => void;
   onDelete: (e?: React.MouseEvent) => void;
 }
 
-function ProjectTile({ project, cover, isFavorite, onOpen, onToggleFavorite, onEdit, onDelete }: ProjectTileProps) {
+function ProjectTile({ project, cover, isFavorite, health, onOpen, onOpenHealthItem, onToggleFavorite, onEdit, onDelete }: ProjectTileProps) {
   const headerStyle = resolveTileBackground(cover, project.id);
   const isImageCover = cover.kind === 'image';
   const counts = [
@@ -200,6 +206,41 @@ function ProjectTile({ project, cover, isFavorite, onOpen, onToggleFavorite, onE
             {project.isPublic ? <GlobalOutlined /> : <LockOutlined />}
           </span>
         </div>
+
+        {health && health.level !== 'ok' && (
+          <div
+            className={`project-tile-health is-${health.level}`}
+            role="group"
+            aria-label={`Project health: ${health.summary}`}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <span className="project-tile-health-summary">
+              {health.level === 'alert' ? <ExclamationCircleFilled /> : <WarningFilled />}
+              <span className="project-tile-health-level">
+                {health.level === 'alert' ? 'Needs attention' : 'Degraded'}
+              </span>
+              <span>{health.summary}</span>
+            </span>
+            {health.items.length > 0 && (
+              <span className="project-tile-health-items">
+                {health.items.map((item) => (
+                  <button
+                    key={`${item.kind}:${item.id}`}
+                    type="button"
+                    className="project-tile-health-item"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenHealthItem(item.link);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </span>
+            )}
+          </div>
+        )}
 
         {project.description ? (
           <p className="project-tile-description">{project.description}</p>
@@ -336,6 +377,16 @@ export default function ProjectsPage() {
     queryKey: ['project-favorites'],
     queryFn: getFavorites,
   });
+
+  // An enhancement only: while pending or on failure the tiles render without a badge.
+  const { data: healthList } = useQuery({
+    queryKey: ['projects', 'health'],
+    queryFn: listProjectHealth,
+  });
+  const healthById = useMemo(
+    () => new Map((healthList ?? []).map((h) => [h.projectId, h])),
+    [healthList],
+  );
 
   const favoriteSet = useMemo(() => new Set(favorites ?? []), [favorites]);
 
@@ -584,6 +635,8 @@ export default function ProjectsPage() {
               project={project}
               cover={coverFromProject(project, TINT_PALETTE)}
               isFavorite={favoriteSet.has(project.id)}
+              health={healthById.get(project.id)}
+              onOpenHealthItem={(link) => navigate(link)}
               onOpen={() => navigate(`/projects/${project.id}/chat`)}
               onToggleFavorite={() => favoriteMutation.mutate(project.id)}
               onEdit={(e) => handleEdit(project, e)}
