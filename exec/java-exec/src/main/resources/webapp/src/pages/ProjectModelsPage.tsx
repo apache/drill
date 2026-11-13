@@ -106,10 +106,15 @@ export function downloadFileName(
     return null;
   }
   const parsed = parseModelPath(model.modelPath);
-  // Drill resolves schema names case-insensitively, so a path registered as `DFS` against a
-  // `dfs` target names the same workspace and is servable.
-  const same = (a: string, b?: string | null) => a.toLowerCase() === (b || '').toLowerCase();
-  if (!parsed || !same(parsed.plugin, upload.plugin) || !same(parsed.workspace, upload.workspace)) {
+  // Drill lowercases a storage plugin name, so a path registered as `DFS` against a `dfs`
+  // target is the same plugin. A workspace is not: both resolvers that reach a model file,
+  // `ModelResources.resolve` and `MLUtils.getFullFilePath`, look it up with an exact
+  // `workspaces.containsKey`, so `Uploads` against an `uploads` target is a workspace that
+  // probably does not exist. Treating it as a match offered a working Download beside a
+  // health state of file-missing.
+  const samePlugin = parsed
+    && parsed.plugin.toLowerCase() === (upload.plugin || '').toLowerCase();
+  if (!parsed || !samePlugin || parsed.workspace !== (upload.workspace || '')) {
     return null;
   }
   const prefix = `${projectId}/`;

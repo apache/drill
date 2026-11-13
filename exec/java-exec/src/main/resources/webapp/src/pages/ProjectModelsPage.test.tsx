@@ -395,8 +395,15 @@ describe('downloadFileName', () => {
     expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`', { healthState: 'file-missing' }),
       'p1', upload)).toBeNull();
   });
-  it('serves a path that differs from the target only in case', () => {
-    expect(downloadFileName(at('DFS.`Uploads`.`p1/churn.pmml`'), 'p1', upload)).toBe('churn.pmml');
+  it('serves a plugin name that differs from the target only in case', () => {
+    // Drill lowercases a storage plugin name, so DFS and dfs are the same plugin.
+    expect(downloadFileName(at('DFS.`uploads`.`p1/churn.pmml`'), 'p1', upload)).toBe('churn.pmml');
+  });
+  it('refuses a workspace that differs from the target only in case', () => {
+    // A workspace is an exact key in the plugin configuration for both resolvers, so
+    // `Uploads` is not `uploads` and may not even exist. Offering a working Download
+    // beside a health state of file-missing is the symptom of claiming otherwise.
+    expect(downloadFileName(at('dfs.`Uploads`.`p1/churn.pmml`'), 'p1', upload)).toBeNull();
   });
   it('refuses when no upload target is configured', () => {
     expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`'), 'p1', { configured: false })).toBeNull();

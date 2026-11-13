@@ -101,10 +101,13 @@ project upload one, `/api/v1/projects/{id}/files/{name}/content`, which resolves
 configured upload target alone: it ignores the plugin and workspace in the model path and refuses any
 name containing a slash. A model path may point anywhere a workspace reaches, so most paths are not
 servable and have to say so rather than serving a 400 page or, worse, a same-named file out of the
-upload folder. `downloadFileName` checks that the plugin and workspace match the upload target
-case-insensitively (Drill resolves schema names that way, so `DFS` against a `dfs` target names the
-same workspace), that the path is under the `{projectId}/` prefix, and that what is left is a bare
-file name. `downloadRefusal` supplies the wording, with a distinct branch for an upload target Drill
+upload folder. `downloadFileName` checks that the plugin matches the upload target
+case-insensitively, because Drill lowercases a storage plugin name, that the workspace matches it
+exactly, because both resolvers that reach a model file (`ModelResources.resolve` and
+`MLUtils.getFullFilePath`) look a workspace up with an exact `workspaces.containsKey`, that the path
+is under the `{projectId}/` prefix, and that what is left is a bare file name. The workspace being
+exact is what keeps the gate in step with the resolvers: ``dfs.`Uploads`.… `` used to offer a
+working Download next to a health state of `file-missing`. `downloadRefusal` supplies the wording, with a distinct branch for an upload target Drill
 could not read: until `getUploadStatus` answers, a file that is in fact in the upload folder must not
 be told it is somewhere else.
 
