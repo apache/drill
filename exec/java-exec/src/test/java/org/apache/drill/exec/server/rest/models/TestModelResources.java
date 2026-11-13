@@ -521,6 +521,31 @@ public class TestModelResources extends ClusterTest {
   }
 
   @Test
+  public void retiringTheBaselineMarksTheDriftSeries() throws Exception {
+    String projectId = myProject();
+    String id = seedMonitoredModel(projectId, DrillUserPrincipal.ANONYMOUS_USER);
+    call("POST", base + "/" + id + "/check", null, 200);
+    int before = call("GET", "/" + id + "/drift", null).get("points").size();
+    assertTrue(before > 0);
+
+    Map<String, Object> body = registration(projectId);
+    body.remove("trainingQuery");
+    body.put("scoringTarget", store().get(id).scoringTarget);
+    body.put("scoringTargetType", "workflow");
+    call("PUT", "/" + id, body);
+
+    // The measurements before this point were taken against the retired baseline, so the
+    // series has to say where the reference changed rather than running the two together.
+    JsonNode points = call("GET", "/" + id + "/drift", null).get("points");
+    assertEquals(before + 1, points.size());
+    JsonNode last = points.get(points.size() - 1);
+    assertEquals(DriftSeries.REBASELINED, last.get("state").asText());
+    assertFalse("nothing was measured here", last.has("psi"));
+    assertTrue(last.get("detail").asText(),
+        last.get("detail").asText().contains("scoring target"));
+  }
+
+  @Test
   public void deletingProjectRemovesItsRegistrations() throws Exception {
     String projectId = myProject();
     call("POST", "", registration(projectId));

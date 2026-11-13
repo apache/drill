@@ -541,12 +541,33 @@ public class DriftMonitor {
   }
 
   private void appendPoint(String modelId, DriftSeries.Point point) {
+    appendPoint(stores, modelId, point);
+  }
+
+  private static void appendPoint(ModelStores stores, String modelId, DriftSeries.Point point) {
     DriftSeries series = stores.driftSeries().get(modelId);
     if (series == null) {
       series = new DriftSeries(modelId);
     }
     series.append(point);
     stores.driftSeries().put(modelId, series);
+  }
+
+  /**
+   * Marks the series where a baseline was retired without a new one being captured, the
+   * same marker a re-baseline leaves. Editing the training query or the scoring target
+   * retires the baseline, and the points before that were measured against it: without
+   * the marker the chart runs measurements taken against two different references
+   * together and nothing says where the yardstick moved.
+   *
+   * <p>Nothing was measured, so the point carries no PSI. It takes the same per-model
+   * lock a check does, so it cannot lose a point to one running at the same time.
+   */
+  public static void markBaselineRetired(ModelStores stores, String modelId, String reason) {
+    synchronized (lockFor(modelId)) {
+      appendPoint(stores, modelId, new DriftSeries.Point(System.currentTimeMillis(), null,
+          DriftSeries.REBASELINED, reason));
+    }
   }
 
   /**

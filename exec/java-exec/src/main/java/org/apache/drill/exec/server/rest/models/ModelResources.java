@@ -220,6 +220,10 @@ public class ModelResources {
     updated.scoringTarget = request.scoringTarget;
     updated.scoringTargetType = request.scoringTargetType;
     if (rebaselined) {
+      // The series is not cleared with the baseline: its points are what was measured,
+      // and a reader needs to see where the reference changed rather than finding the
+      // history silently shortened. The marker is the one a re-baseline leaves.
+      DriftMonitor.markBaselineRetired(stores(), id, retirementReason(stored, request));
       updated.baseline = null;
       updated.driftPsi = null;
       updated.driftByFeature = null;
@@ -600,6 +604,24 @@ public class ModelResources {
 
   private static boolean isBlank(String s) {
     return s == null || s.trim().isEmpty();
+  }
+
+  /**
+   * Which edit retired the baseline, for the marker point. Any project reader can fetch
+   * the series, so it names the fields that changed and never their values.
+   */
+  private static String retirementReason(ModelRegistration stored, ModelRegistration request) {
+    List<String> fields = new ArrayList<>();
+    if (changed(stored.trainingQuery, request.trainingQuery)) {
+      fields.add("training query");
+    }
+    if (changed(stored.scoringTarget, request.scoringTarget)
+        || changed(stored.scoringTargetType, request.scoringTargetType)) {
+      fields.add("scoring target");
+    }
+    return "The " + String.join(" and the ", fields)
+        + " changed, so the baseline was retired; the points before this one were measured"
+        + " against it";
   }
 
   private static boolean changed(String before, String after) {

@@ -41,7 +41,9 @@ override thresholds, register).
 
 `DriftChart` is a local function component: a row of `div` bars, one per series point, coloured
 against the shipped thresholds, each wrapped in a `Tooltip` carrying the timestamp, state, PSI and
-detail. A point that measured nothing renders as a 3px stub in the border colour rather than as a
+detail. A `re-baselined` point renders as the same stub any unmeasured point does, and its tooltip is
+where a reader sees that the reference changed there: the server appends one both on a re-baseline
+and when an edit to the training query or the scoring target retires the baseline. A point that measured nothing renders as a 3px stub in the border colour rather than as a
 zero-height bar, so a gap in monitoring does not read as perfect stability.
 
 Exported for tests alongside the default export: `canWriteProject`, `parseModelPath`,

@@ -158,12 +158,17 @@ takes its models out of reach without destroying anything.
 other editable field is taken verbatim from the request body, so an omitted field is cleared. A
 client has to send the whole registration with one field swapped; `api/models.ts` and
 `ProjectModelsPage` both do exactly that. Changing the training query, the scoring target or the
-scoring target type retires the baseline along with the drift history, the last PSI, the per-feature
-map, `lastCheckedAt` and `alertedState`, and reassigns `registeredBy` to whoever made the change.
+scoring target type retires the baseline along with the last PSI, the per-feature map,
+`lastCheckedAt` and `alertedState`, and reassigns `registeredBy` to whoever made the change.
 The retirement is there so a stale comparison is not carried forward against a new yardstick, and
 the reassignment is there so a project writer cannot plant a query that then runs with another
-user's access. Changing only the name, the model path or a threshold leaves the baseline and the
-history alone.
+user's access.
+
+The drift series survives the retirement, because its points are what was measured and shortening
+the history would hide that. What is appended is the `re-baselined` marker point a re-baseline
+leaves, with no PSI and a detail naming the fields that changed, so a reader of the chart can see
+where the reference moved instead of finding measurements against two baselines run together.
+Changing only the name, the model path or a threshold leaves the baseline and the history alone.
 
 Deleting a registration always drops the drift series with it. The model file goes only when
 `deleteFile=true`, and then only under conditions: the path has to resolve inside its workspace
