@@ -158,10 +158,18 @@ public class TestProjectHealth extends ClusterTest {
   }
 
   @Test
-  public void disabledAfterFailuresRaisesAlert() throws Exception {
+  public void disabledWorkflowRaisesAlert() throws Exception {
     String p = seedProject(ME);
-    seedWorkflow(p, "success", 5);
+    String wf = seedWorkflow(p, "success", 0);
+    ModelStores stores = new ModelStores(cluster.drillbit().getContext().getStoreProvider(),
+        cluster.drillbit().getManager());
+    Workflow w = stores.workflows().get(wf);
+    w.status = "expired";
+    stores.workflows().put(wf, w);
     assertEquals("alert", health(p).get("level").asText());
+    String q = seedProject(ME);
+    seedWorkflow(q, "success", 0);
+    assertEquals("ok", health(q).get("level").asText());
   }
 
   @Test
@@ -181,7 +189,7 @@ public class TestProjectHealth extends ClusterTest {
   }
 
   @Test
-  public void viewerDoesNotSeeWorkflowTheyCannotRead() throws Exception {
+  public void unreadableProjectIsOmittedEntirely() throws Exception {
     // The unsecured test cluster makes every caller an admin, who sees everything, so
     // the permission filter is exercised directly as an ordinary user.
     String mine = seedProject("viewer");
@@ -205,6 +213,9 @@ public class TestProjectHealth extends ClusterTest {
     java.util.List<ProjectHealthResources.ProjectHealth> result =
         ProjectHealthResources.build("viewer", false, projects, models, workflows);
     assertEquals(1, result.size());
+    for (ProjectHealthResources.ProjectHealth h : result) {
+      assertTrue(!theirs.equals(h.projectId));
+    }
     assertEquals(mine, result.get(0).projectId);
     assertEquals(1, result.get(0).items.size());
     assertEquals("1 workflow failing", result.get(0).summary);

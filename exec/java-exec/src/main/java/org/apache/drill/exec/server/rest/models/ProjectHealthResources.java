@@ -54,12 +54,6 @@ public class ProjectHealthResources {
   static final String WARN = "warn";
   static final String ALERT = "alert";
 
-  /**
-   * Consecutive failed runs after which a workflow counts as failing even when its
-   * latest status has since been overwritten (for instance by a skipped run).
-   */
-  static final int FAILURE_THRESHOLD = 3;
-
   @Inject
   WorkManager workManager;
 
@@ -110,6 +104,8 @@ public class ProjectHealthResources {
       description = "Drifting models and failing workflows per project, for the requesting user")
   public List<ProjectHealth> health() {
     ModelStores modelStores = new ModelStores(storeProvider, workManager);
+    // Workflows come through ModelStores, not WorkflowStores: it shares opened stores per
+    // provider, which a write-disabled provider needs to return the same data everywhere.
     return build(principal.getName(), principal.isAdminUser(),
         values(ProjectResources.openStore(storeProvider, workManager).getAll()),
         values(modelStores.models().getAll()),
@@ -194,7 +190,10 @@ public class ProjectHealthResources {
   }
 
   static boolean failing(Workflow wf) {
-    return "error".equals(wf.lastStatus) || wf.consecutiveFailures >= FAILURE_THRESHOLD;
+    // A workflow the runner disabled (expired, or its owner lost project access) needs
+    // attention just as a failing one does; a user-paused one is a choice, not a fault.
+    boolean disabled = "expired".equals(wf.status) || "owner_lost_access".equals(wf.status);
+    return "error".equals(wf.lastStatus) || disabled;
   }
 
   static String summary(int drifting, int attention, int failing) {
