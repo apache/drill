@@ -105,7 +105,9 @@ git commit -m "Add model registration records, stores and CRUD"
 **Interfaces:**
 - Consumes: `Baseline` and `Baseline.FeatureProfile` from Task 1.
 - Produces:
-  - `static Baseline DriftStats.profile(List<Map<String, Object>> rows, int numericBuckets)` — numeric features get `numericBuckets` equal-width buckets between observed min and max; string features get one bucket per distinct value.
+  - `static Baseline DriftStats.captureBaseline(List<Map<String, Object>> rows, int numericBuckets)` — captures a reference distribution. Numeric features get `numericBuckets` equal-width buckets between observed min and max; string features get one bucket per distinct value, capped at `MAX_CATEGORIES = 50` with the remainder folded into `OTHER_CATEGORY = "__other__"`. **Baseline capture only** — see `profileAgainst`.
+  - `static Baseline DriftStats.profileAgainst(List<Map<String, Object>> rows, Baseline reference)` — profiles current rows onto the reference's own bucket edges and retained category keys, so the two are comparable bucket for bucket. **Every current profile must be built with this**, never with `captureBaseline`: re-deriving edges from the current min/max would re-bin a fully shifted distribution onto its own range and score about 0 PSI, silently reporting a drifted model as stable.
+  - `static List<String> DriftStats.missingFeatures(Baseline baseline, Baseline current)` — baseline features the current profile has no comparable counterpart for, whether absent or retyped.
   - `static double DriftStats.psi(FeatureProfile baseline, FeatureProfile current)`
   - `static Map<String, Double> DriftStats.psiByFeature(Baseline baseline, Baseline current)`
   - `static String DriftStats.stateFor(double psi, double degradedAt, double driftingAt)` → one of the `HealthState` constants.
@@ -129,7 +131,7 @@ profileOfEmptyRowsIsRejected()            // profile(List.of(), 10) throws Illeg
 Run: `mvn test -pl exec/java-exec -Dtest=TestDriftStats`
 Expected: compile failure — `DriftStats` does not exist.
 
-- [ ] **Step 3: Write `DriftStats`.** PSI per bucket is `(c - b) * ln(c / b)` over proportions, summed. A zero proportion on either side is floored at `1e-6` before the logarithm — that is what keeps an empty bucket finite. `profile` rejects an empty row list with `IllegalArgumentException`, so a baseline is never captured from nothing. A baseline feature with no counterpart in the current profile is collected into `missingFeatures()` rather than scored.
+- [ ] **Step 3: Write `DriftStats`.** PSI per bucket is `(c - b) * ln(c / b)` over proportions, summed. A zero proportion is floored at a **half-observation floor, `0.5 / total` for that side**, itself bounded below by `1e-12` so an all-empty side stays finite. A fixed floor saturates: at 10 buckets, one empty baseline bucket against 10% of current mass would contribute 1.151 on its own, 4.6x the drifting threshold, which turns PSI into a near-binary detector and voids the conventional 0.1/0.25 bands. The relative floor scales with what the baseline could actually know — 0.917 at 48,210 rows, 0.360 at 200. `profile` rejects an empty row list with `IllegalArgumentException`, so a baseline is never captured from nothing. A baseline feature with no counterpart in the current profile is collected into `missingFeatures()` rather than scored.
 
 - [ ] **Step 4: Run the tests**
 
@@ -155,7 +157,7 @@ git commit -am "Add feature profiles and PSI drift computation"
 - Test: `exec/java-exec/src/test/java/org/apache/drill/exec/server/rest/models/TestDriftMonitor.java`
 
 **Interfaces:**
-- Consumes: `DriftStats.profile/psiByFeature/stateFor`, `Baseline`, `ModelStores`, `ModelRegistration`.
+- Consumes: `DriftStats.captureBaseline/profileAgainst/psi/psiByFeature/stateFor/missingFeatures/DEFAULT_BUCKETS`, `Baseline`, `ModelStores`, `ModelRegistration`.
 - Produces:
   - `DriftSeries` — `String modelId; List<Point> points;` where `Point` is `long at; double psi; String state;`
   - `DriftMonitor.check(ModelRegistration m)` → `ModelRegistration` with `driftPsi`, `healthState`, `lastCheckedAt` updated and a point appended to the series.
