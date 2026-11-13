@@ -75,6 +75,12 @@ public class TestDriftMonitor extends ClusterTest {
 
   @Before
   public void before() {
+    // The stores are shared for the whole class, and the sweep tests count what is due,
+    // so each test starts from an empty register rather than its siblings' leftovers.
+    List<String> ids = new ArrayList<>();
+    stores().models().getAll().forEachRemaining(e -> ids.add(e.getKey()));
+    ids.forEach(id -> stores().models().delete(id));
+
     queries = new FakeQueries();
     mailer = new FakeMailer();
     monitor = new DriftMonitor(stores(), queries, mailer);
@@ -475,11 +481,31 @@ public class TestDriftMonitor extends ClusterTest {
     assertEquals("an empty result is not a drift verdict",
         ModelRegistration.HealthState.STABLE, empty.healthState);
     assertNotNull(empty.lastCheckedAt);
+    // Nothing was measured, so the previous check's numbers must not sit there looking
+    // like this check's: lastCheckedAt moved, and a stale PSI beside it reads as current.
+    assertNull("a stale PSI must not survive a check that measured nothing", empty.driftPsi);
+    assertNull(empty.driftByFeature);
+    assertNull(stores().models().get(m.id).driftPsi);
     DriftSeries s = series(m);
     assertEquals(2, s.points.size());
     assertNull(s.points.get(1).psi);
+    assertNotNull("a point always says what state it recorded", s.points.get(1).state);
     assertTrue("the series must say why: " + s.points.get(1).detail,
         s.points.get(1).detail.contains("no rows"));
+  }
+
+  @Test
+  public void anEmptyResultOnAModelWithNoStateStillRecordsAState() throws Exception {
+    ModelRegistration m = register(null);
+    m.healthState = null;
+    stores().models().put(m.id, m);
+    queries.results.put(SCORING_SQL, new ArrayList<>());
+
+    monitor.check(m);
+
+    DriftSeries s = series(m);
+    assertEquals(1, s.points.size());
+    assertEquals(DriftSeries.NOT_MEASURED, s.points.get(0).state);
   }
 
   @Test
@@ -499,6 +525,45 @@ public class TestDriftMonitor extends ClusterTest {
 
     assertNotNull("the due model was checked", series(due));
     assertNull("the freshly checked model was left alone", series(fresh));
+  }
+
+  @Test
+  public void aModelSlotClaimedElsewhereIsSkipped() throws Exception {
+    long now = System.currentTimeMillis();
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    ModelRegistration m = register(null);
+
+    List<String> attempted = new ArrayList<>();
+    DriftMonitor claimed = new DriftMonitor(stores(), queries, mailer, slot -> {
+      attempted.add(slot);
+      return false;
+    });
+
+    assertEquals("another Drillbit holds the slot", 0, claimed.checkDue(now));
+    assertEquals(1, attempted.size());
+    assertTrue("the slot key must name the model and the interval it covers",
+        attempted.get(0).contains(m.id)
+            && attempted.get(0).endsWith("_" + now / DriftMonitor.CHECK_INTERVAL_MILLIS));
+    assertNull("nothing may have been read or written", series(m));
+    assertTrue(queries.users.isEmpty());
+  }
+
+  @Test
+  public void theSweepStopsAtItsPerTickBudget() throws Exception {
+    long now = System.currentTimeMillis();
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    int due = DriftMonitor.MAX_MODELS_PER_SWEEP + 3;
+    for (int i = 0; i < due; i++) {
+      register(null);
+    }
+
+    // Every registration is due at once, which is what the first tick after an upgrade
+    // looks like. The sweep must not run all of them in one pass.
+    assertEquals(DriftMonitor.MAX_MODELS_PER_SWEEP, monitor.checkDue(now));
+    assertEquals(DriftMonitor.MAX_MODELS_PER_SWEEP, queries.users.size());
+
+    // The rest are picked up by later sweeps.
+    assertEquals(3, monitor.checkDue(now));
   }
 
   @Test
@@ -558,6 +623,61 @@ public class TestDriftMonitor extends ClusterTest {
     }
 
     assertEquals("neither check's point may be lost", 3, series(m).points.size());
+  }
+
+  /**
+   * And the exclusion is per model, not per hash bucket: a check of one model must never
+   * wait on an unrelated model's query, which can sit there for the whole profiling
+   * timeout with a Jetty request thread behind it.
+   */
+  @Test
+  public void aCheckOfAnotherModelDoesNotWait() throws Exception {
+    ModelRegistration held = register(null);
+    ModelRegistration other = register(null);
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+
+    CountDownLatch inTheQuery = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    queries.holdHit = inTheQuery;
+    queries.holdOn = release;
+
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> parked = pool.submit(() -> monitor.check(held));
+      assertTrue(inTheQuery.await(30, TimeUnit.SECONDS));
+
+      // No timeout games: this must simply finish while the other model is parked.
+      Future<?> free = pool.submit(() -> monitor.check(other));
+      free.get(20, TimeUnit.SECONDS);
+      assertNotNull(series(other));
+
+      release.countDown();
+      parked.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertNotNull(series(held));
+  }
+
+  @Test
+  public void aFailedAlertKeepsTheMailerMessageOutOfTheSeries() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));
+    queries.results.put(SCORING_SQL, numeric("score", 90, 10, 100));
+    mailer.failures = 1;
+    mailer.failureMessage = "smtp.corp.internal:587 rejected user=svc-drill pass=hunter2";
+
+    monitor.check(m);
+
+    String detail = series(m).points.get(0).detail;
+    assertNotNull(detail);
+    assertTrue("the reader needs to know the alert failed: " + detail,
+        detail.toLowerCase().contains("alert"));
+    // GET /{id}/drift is readable by any project viewer, so the mailer's own words,
+    // which carry host and credential detail, stay in the Drillbit log.
+    assertFalse("the SMTP message must not reach the series: " + detail,
+        detail.contains("smtp.corp.internal") || detail.contains("hunter2")
+            || detail.contains("svc-drill"));
   }
 
   // ------------------------------------------------ scoring target resolution
@@ -655,13 +775,14 @@ public class TestDriftMonitor extends ClusterTest {
     private int attempts;
     /** How many of the next sends throw, standing in for unconfigured SMTP. */
     private int failures;
+    private String failureMessage = "SMTP is not configured";
 
     @Override
     public void send(List<String> to, String subject, String body) {
       attempts++;
       if (failures > 0) {
         failures--;
-        throw new IllegalStateException("SMTP is not configured");
+        throw new IllegalStateException(failureMessage);
       }
       sent.add(new Mail(to, subject, body));
     }

@@ -102,6 +102,8 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
   private final ExecutorService workers = Executors.newCachedThreadPool(daemon("drill-workflow-worker"));
   private final ObjectMapper mapper = new ObjectMapper();
   private final AtomicBoolean started = new AtomicBoolean();
+  /** True while a model drift sweep is in flight, so ticks do not stack them up. */
+  private final AtomicBoolean driftSweeping = new AtomicBoolean();
 
   private WorkflowRunner(WorkManager workManager, PersistentStoreProvider provider) {
     this.workManager = workManager;
@@ -183,17 +185,44 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
 
   /**
    * Drift-checks the registered models that have aged out of their interval, so a
-   * registered model monitors itself without anyone setting up a schedule. It rides this
-   * tick rather than owning a thread of its own; the sweep itself is cheap and only the
-   * models actually due run a query. Never throws: workflows still run if it fails.
+   * registered model monitors itself without anyone setting up a schedule.
+   *
+   * <p>The sweep is handed to the worker pool rather than run here. Profiling executes a
+   * query per model, up to {@code DriftMonitor.PROFILE_TIMEOUT_SECONDS} each, and the
+   * ticker is a single thread on a fixed-rate schedule: running the sweep inline would
+   * hold up every scheduled workflow on this Drillbit behind a feature they have nothing
+   * to do with. One sweep at a time, so a slow sweep does not pile up behind itself.
+   * Never throws: workflows still run if it fails.
    */
   void checkDueModels(Instant now) {
-    try {
-      DriftMonitor.forServer(new ModelStores(provider, workManager))
-          .checkDue(now.toEpochMilli());
-    } catch (Exception e) {
-      logger.warn("Scheduled model drift sweep failed", e);
+    if (!driftSweeping.compareAndSet(false, true)) {
+      logger.debug("Previous model drift sweep still running; skipping this tick");
+      return;
     }
+    try {
+      workers.submit(() -> {
+        try {
+          DriftMonitor.forServer(new ModelStores(provider, workManager))
+              .checkDue(now.toEpochMilli());
+        } catch (Exception e) {
+          logger.warn("Scheduled model drift sweep failed", e);
+        } finally {
+          driftSweeping.set(false);
+        }
+      });
+    } catch (Exception e) {
+      driftSweeping.set(false);
+      logger.warn("Could not start the model drift sweep", e);
+    }
+  }
+
+  /**
+   * Claims one slot for this Drillbit, false when another already holds it. Shared with
+   * the model drift sweep, which needs the same guarantee a scheduled workflow slot does:
+   * exactly one Drillbit does the work.
+   */
+  public boolean claimSlot(String key) {
+    return claims.claim(key, drillbitId());
   }
 
   /** Upper bound on a healthy run: the preview and COUNT queries, every action, their cancel graces, and slack. */

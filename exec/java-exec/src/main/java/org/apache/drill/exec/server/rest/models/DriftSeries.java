@@ -51,6 +51,13 @@ public class DriftSeries {
    */
   public static final String REBASELINED = "re-baselined";
 
+  /**
+   * The state recorded when a check could not measure anything and the registration had
+   * no state to carry forward, so that a point always says what it recorded rather than
+   * leaving a reader to interpret a null.
+   */
+  public static final String NOT_MEASURED = "not-measured";
+
   @JsonProperty
   public String modelId;
 

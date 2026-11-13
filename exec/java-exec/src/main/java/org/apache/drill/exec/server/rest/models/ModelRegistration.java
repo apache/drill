@@ -81,6 +81,14 @@ public class ModelRegistration {
   @JsonProperty
   public String scoringTargetType;
 
+  /**
+   * Who registered the model, and also the user its monitoring queries run as: a drift
+   * check executes the scoring target's SQL with this identity, and the drift alert is
+   * mailed here. So changing what a registration reads reassigns this field to whoever
+   * made the change (see {@code ModelResources.updateModel}), and a re-baseline from a
+   * caller-supplied query reassigns it to that caller. Nothing may execute SQL as a user
+   * who did not choose it.
+   */
   @JsonProperty
   public String registeredBy;
 

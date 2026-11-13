@@ -497,6 +497,30 @@ public class TestModelResources extends ClusterTest {
   }
 
   @Test
+  public void changingHowTheTargetIsResolvedRetiresTheBaseline() throws Exception {
+    String projectId = myProject();
+    String id = seedMonitoredModel(projectId, DrillUserPrincipal.ANONYMOUS_USER);
+    call("POST", base + "/" + id + "/check", null, 200);
+    assertNotNull(store().get(id).baseline);
+    ModelRegistration seeded = store().get(id);
+    seeded.registeredBy = "carol";
+    store().put(id, seeded);
+
+    // The same id read as a workflow instead of a saved query resolves to different SQL,
+    // so it retires the baseline and moves the monitoring user like any other change to
+    // what is read.
+    Map<String, Object> body = registration(projectId);
+    body.remove("trainingQuery");
+    body.put("scoringTarget", seeded.scoringTarget);
+    body.put("scoringTargetType", "workflow");
+    JsonNode updated = call("PUT", "/" + id, body);
+
+    assertFalse("the baseline no longer describes what is read", updated.has("baseline"));
+    assertEquals("learned-baseline", updated.get("healthState").asText());
+    assertEquals(DrillUserPrincipal.ANONYMOUS_USER, store().get(id).registeredBy);
+  }
+
+  @Test
   public void deletingProjectRemovesItsRegistrations() throws Exception {
     String projectId = myProject();
     call("POST", "", registration(projectId));

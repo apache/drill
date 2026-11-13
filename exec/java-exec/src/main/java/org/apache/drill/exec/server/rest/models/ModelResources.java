@@ -211,8 +211,11 @@ public class ModelResources {
     // What the model is measured against changes what has been measured, so a new
     // training query or scoring target retires the baseline along with the drift it
     // produced rather than carrying a stale comparison forward.
+    // scoringTargetType counts: the same id read as a workflow rather than a saved query
+    // resolves to different SQL, so it changes what is monitored just as the id does.
     boolean rebaselined = changed(stored.trainingQuery, request.trainingQuery)
-        || changed(stored.scoringTarget, request.scoringTarget);
+        || changed(stored.scoringTarget, request.scoringTarget)
+        || changed(stored.scoringTargetType, request.scoringTargetType);
     updated.trainingQuery = request.trainingQuery;
     updated.scoringTarget = request.scoringTarget;
     updated.scoringTargetType = request.scoringTargetType;

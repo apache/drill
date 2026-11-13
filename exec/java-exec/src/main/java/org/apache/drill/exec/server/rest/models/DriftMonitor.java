@@ -28,6 +28,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -72,32 +73,46 @@ public class DriftMonitor {
   }
 
   /**
-   * One monitor per request means no instance field could serialise two checks of the
-   * same model, so the locks are static and striped: a given model id always maps to the
-   * same monitor, the set is bounded (no per-id entry to grow or evict), and two
-   * unrelated models that collide only wait for each other.
+   * Claims one model's slot for this Drillbit, returning false when another has it.
+   * The sweep needs it because the model stores are last-write-wins: two Drillbits that
+   * both found a model due would each read, append to and write back the same series,
+   * so one of the two points is lost, not merely duplicated.
    */
-  private static final Object[] LOCKS = new Object[64];
-
-  static {
-    for (int i = 0; i < LOCKS.length; i++) {
-      LOCKS[i] = new Object();
-    }
+  public interface SlotClaim {
+    boolean claim(String slotKey);
   }
 
+  /** Claims nothing, for a caller that is not sweeping on a schedule. */
+  private static final SlotClaim UNCLAIMED = slotKey -> true;
+
+  /**
+   * One lock per model id. A monitor is built per request, so an instance field could not
+   * serialise anything and these have to be static. They are deliberately not striped
+   * over a fixed array: a check holds its lock for as long as its query runs, up to
+   * {@link #PROFILE_TIMEOUT_SECONDS}, and a hash collision would park an unrelated
+   * caller's request thread for that whole time. One entry per registered model is a
+   * handful of objects and is never evicted.
+   */
+  private static final Map<String, Object> LOCKS = new ConcurrentHashMap<>();
+
   private static Object lockFor(String modelId) {
-    int hash = modelId == null ? 0 : modelId.hashCode();
-    return LOCKS[(hash % LOCKS.length + LOCKS.length) % LOCKS.length];
+    return LOCKS.computeIfAbsent(modelId == null ? "" : modelId, k -> new Object());
   }
 
   private final ModelStores stores;
   private final QueryRunner queries;
   private final Mailer mailer;
+  private final SlotClaim claim;
 
   public DriftMonitor(ModelStores stores, QueryRunner queries, Mailer mailer) {
+    this(stores, queries, mailer, UNCLAIMED);
+  }
+
+  public DriftMonitor(ModelStores stores, QueryRunner queries, Mailer mailer, SlotClaim claim) {
     this.stores = stores;
     this.queries = queries;
     this.mailer = mailer;
+    this.claim = claim;
   }
 
   /**
@@ -111,7 +126,8 @@ public class DriftMonitor {
       RestQueryRunner.QueryResult result =
           runner.runStatement(sql, PROFILE_ROWS, PROFILE_TIMEOUT_SECONDS, userName);
       return coerce(result == null ? null : result.rows);
-    }, (to, subject, body) -> requireRunner().sendMail(to, subject, body));
+    }, (to, subject, body) -> requireRunner().sendMail(to, subject, body),
+        slotKey -> requireRunner().claimSlot(slotKey));
   }
 
   private static WorkflowRunner requireRunner() {
@@ -180,8 +196,14 @@ public class DriftMonitor {
       // A scoring query can legitimately return nothing today. That is not a verdict on
       // the model, so the state it was in stands and the gap is recorded instead. Under
       // the unattended tick an exception here would have nowhere to land.
+      //
+      // The numbers do not stand, though: lastCheckedAt has moved, and leaving the
+      // previous check's PSI beside it would read as a measurement that never happened.
+      current.driftPsi = null;
+      current.driftByFeature = null;
       stores.models().put(current.id, current);
-      appendPoint(current.id, new DriftSeries.Point(now, null, current.healthState,
+      appendPoint(current.id, new DriftSeries.Point(now, null,
+          current.healthState != null ? current.healthState : DriftSeries.NOT_MEASURED,
           "The scoring target returned no rows; nothing was profiled"));
       return current;
     }
@@ -241,14 +263,30 @@ public class DriftMonitor {
   }
 
   /**
-   * Checks every model that has aged out of {@link #CHECK_INTERVAL_MILLIS}, so a
-   * registration monitors itself with no setup. One model's failure never stops another:
-   * a model whose query is broken or whose target was taken away logs and is skipped.
+   * How many models one sweep will check. Every registration is due at once on the first
+   * sweep after an upgrade, and each one runs a query, so the work per sweep is capped
+   * and the rest are picked up by later sweeps rather than in one unbounded burst.
+   */
+  public static final int MAX_MODELS_PER_SWEEP = 20;
+
+  /** The slot a model's check at {@code now} belongs to; one per interval per model. */
+  static String slotKey(ModelRegistration model, long now) {
+    return model.id + "_" + now / CHECK_INTERVAL_MILLIS;
+  }
+
+  /**
+   * Checks the models that have aged out of {@link #CHECK_INTERVAL_MILLIS}, so a
+   * registration monitors itself with no setup.
+   *
+   * <p>At most {@link #MAX_MODELS_PER_SWEEP} per call, and only models whose slot this
+   * Drillbit could claim, so two Drillbits sweeping at once do not both write the same
+   * series. A claim that was refused does not spend budget: another bit is doing that
+   * model, and this one moves on to the next. One model's failure never stops another: a
+   * model whose query is broken or whose target was taken away logs and is skipped.
    *
    * @return how many models were checked
    */
   public int checkDue(long now) {
-    int checked = 0;
     List<ModelRegistration> due = new ArrayList<>();
     Iterator<Map.Entry<String, ModelRegistration>> it = stores.models().getAll();
     while (it.hasNext()) {
@@ -257,8 +295,17 @@ public class DriftMonitor {
         due.add(model);
       }
     }
+    int checked = 0;
     for (ModelRegistration model : due) {
+      if (checked >= MAX_MODELS_PER_SWEEP) {
+        logger.info("Drift sweep stopped at {} models; {} still due",
+            MAX_MODELS_PER_SWEEP, due.size() - checked);
+        break;
+      }
       try {
+        if (!claim.claim(slotKey(model, now))) {
+          continue;
+        }
         check(model);
         checked++;
       } catch (InterruptedException e) {
@@ -415,11 +462,14 @@ public class DriftMonitor {
    * Mails the registering user. A model that drifted has drifted whether or not the mail
    * got out, so a failure does not fail the check.
    *
-   * @return null when it was sent, otherwise why it was not, for the caller to record
+   * @return null when it was sent, otherwise a reason the caller may record in the
+   *     series. The reason is deliberately generic: any project reader can fetch the
+   *     series, and a mailer's own message can name the SMTP host and the account it
+   *     authenticated with. The exception itself goes to the Drillbit log only.
    */
   private String notifyDrifting(ModelRegistration model, String previous, Double psi) {
     if (isBlank(model.registeredBy)) {
-      return "the registration has no user to notify";
+      return "the registration names nobody to notify";
     }
     String subject = "Drill model " + model.name + " is drifting";
     String body = "The model \"" + model.name + "\" has crossed its drifting threshold.\n\n"
@@ -434,9 +484,8 @@ public class DriftMonitor {
       mailer.send(List.of(model.registeredBy), subject, body);
       return null;
     } catch (Exception e) {
-      logger.warn("Could not mail the drift alert for model {}: {}", model.id, e.getMessage());
-      String reason = e.getMessage();
-      return isBlank(reason) ? e.getClass().getSimpleName() : reason;
+      logger.warn("Could not mail the drift alert for model {}", model.id, e);
+      return "the mail server rejected it; see the Drillbit log";
     }
   }
 
