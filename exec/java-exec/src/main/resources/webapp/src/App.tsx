@@ -39,6 +39,7 @@ const ProjectDataSourcesPage = lazy(() => import('./pages/ProjectDataSourcesPage
 const ProjectDataSourceEditPage = lazy(() => import('./pages/ProjectDataSourceEditPage'));
 const ProjectWikiPage = lazy(() => import('./pages/ProjectWikiPage'));
 const ProjectWorkflowsPage = lazy(() => import('./pages/ProjectWorkflowsPage'));
+const ProjectModelsPage = lazy(() => import('./pages/ProjectModelsPage'));
 const SavedQueriesPage = lazy(() => import('./pages/SavedQueriesPage'));
 const ProfilesPage = lazy(() => import('./pages/ProfilesPage'));
 const ProfileDetailPage = lazy(() => import('./pages/ProfileDetailPage'));
@@ -106,6 +107,7 @@ function App() {
                 <Route path="workflows" element={<ProjectWorkflowsPage />} />
                 <Route path="workflows/new" element={<WorkflowEditorPage />} />
                 <Route path="workflows/:wid" element={<WorkflowEditorPage />} />
+                <Route path="models" element={<ProjectModelsPage />} />
                 <Route path="wiki" element={<ProjectWikiPage />} />
                 <Route path="wiki/:pageId" element={<ProjectWikiPage />} />
                 <Route path="settings" element={<ProjectDetailPage />} />

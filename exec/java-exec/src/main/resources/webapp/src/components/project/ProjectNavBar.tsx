@@ -33,6 +33,7 @@ import {
   FolderOutlined,
   CheckOutlined,
   ClockCircleOutlined,
+  ExperimentOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { getProjects } from '../../api/projects';
@@ -48,6 +49,7 @@ const navItems = [
   { key: 'visualizations', label: 'Visualizations', icon: <BarChartOutlined /> },
   { key: 'dashboards', label: 'Dashboards', icon: <DashboardOutlined /> },
   { key: 'workflows', label: 'Workflows', icon: <FieldTimeOutlined /> },
+  { key: 'models', label: 'Models', icon: <ExperimentOutlined /> },
   { key: 'datasources', label: 'Data Sources', icon: <DatabaseOutlined /> },
   { key: 'wiki', label: 'Wiki', icon: <BookOutlined /> },
 ];

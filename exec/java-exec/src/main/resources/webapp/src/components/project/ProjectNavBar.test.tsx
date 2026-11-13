@@ -47,12 +47,12 @@ async function renderAt(path: string) {
 }
 
 describe('ProjectNavBar', () => {
-  it('lists the tabs with Conversations first and Workflows before Data Sources', async () => {
+  it('lists the tabs with Conversations first and Models after Workflows', async () => {
     await renderAt('/projects/p1/chat');
     const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
     expect(labels).toEqual([
       'Conversations', 'Query', 'Queries', 'Visualizations', 'Dashboards',
-      'Workflows', 'Data Sources', 'Wiki',
+      'Workflows', 'Models', 'Data Sources', 'Wiki',
     ]);
   });
 
