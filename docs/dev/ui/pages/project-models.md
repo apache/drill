@@ -49,7 +49,10 @@ Exported for tests alongside the default export: `canWriteProject`, `parseModelP
 
 ## Key state
 
-- `selectedId`: which model the detail panel shows. Local `useState`, nothing else drives it.
+- `selectedId`: which model the detail panel shows. Local `useState`, seeded once from the
+  `?model=` query parameter the health badge builds when that parameter names a model the project
+  has. An unknown id leaves the default (nothing selected), and the seeding happens once per
+  parameter value, so a later click is never overridden.
 - `diagnosis`: the diagnosis text, `undefined` until Diagnose is clicked, cleared whenever
   `selectedId` changes. An empty string is a meaningful value here and renders the "Nothing to
   explain" variant.
@@ -144,7 +147,8 @@ mouse-only.
 ## Chrome
 
 Breadcrumb `Projects > <Project Name> > Models`. No page-level toolbar; "Register model" sits in the
-list card's `extra` slot and is shown only to editors.
+list card's `extra` slot and is shown only to editors. The page is reached from the project's sidebar
+sub-nav (Models, after Data Sources), from a health-badge item, or by URL.
 
 ## The health badge on the Projects page
 
@@ -160,12 +164,9 @@ it.
 
 ## Quirks
 
-- **The page has no navigation entry.** `App.tsx` routes `/projects/:id/models`, but
-  `sectionsFor` in `components/shell/Sidebar.tsx` does not list Models, and `ProjectNavBar`, which
-  does list it, is not mounted anywhere. The page is reachable by URL and from a health-badge item.
-- **The badge's model link does not select the model.** The server builds
-  `/projects/{id}/models?model={modelId}`, but this page keeps `selectedId` in local state and never
-  reads the query string, so clicking a model on a project tile lands here with nothing selected.
+- **`ProjectNavBar` also lists Models and is mounted nowhere.** The project sub-nav users see is
+  `BASE_PROJECT_SECTIONS` in `components/shell/Sidebar.tsx`, where Models sits after Data Sources;
+  `ProjectNavBar` is dead code that happens to carry the same entry.
 - **The badge does not refetch on model or workflow mutations.** Nothing here invalidates
   `['projects', 'health']`, and the mutations invalidate `['models']` and `['model-drift']` only. The
   badge picks up a change through its own `refetchOnMount` the next time the Projects page is

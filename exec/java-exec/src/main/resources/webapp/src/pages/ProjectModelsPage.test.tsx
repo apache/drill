@@ -139,12 +139,12 @@ vi.mock('../contexts/ProjectContext', () => ({
   }),
 }));
 
-function renderPage() {
+function renderPage(entry = '/projects/p1/models') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter
-        initialEntries={['/projects/p1/models']}
+        initialEntries={[entry]}
         future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
       >
         <ProjectModelsPage />
@@ -287,6 +287,20 @@ describe('ProjectModelsPage', () => {
     // Space selects too, as a button does.
     fireEvent.keyDown(await screen.findByRole('button', { name: /Fraud, Learned baseline/ }), { key: ' ' });
     await waitFor(() => expect(screen.getByTestId('model-detail')).toHaveTextContent('Fraud'));
+  });
+
+  it('selects the model the health badge linked to', async () => {
+    renderPage('/projects/p1/models?model=m4');
+    expect(await screen.findByTestId('model-detail')).toHaveTextContent('Tenure');
+    // The parameter seeds the selection once; it must not reimpose itself afterwards.
+    await select('Churn');
+    await waitFor(() => expect(screen.getByTestId('model-detail')).toHaveTextContent('Churn'));
+  });
+
+  it('falls back to nothing selected when ?model= names a model the project does not have', async () => {
+    renderPage('/projects/p1/models?model=nope');
+    expect(await screen.findByText('Churn')).toBeInTheDocument();
+    expect(screen.queryByTestId('model-detail')).toBeNull();
   });
 
   it('renders a "File missing" state offering Replace model file', async () => {

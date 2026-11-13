@@ -15,8 +15,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert, Button, Card, Checkbox, Descriptions, Empty, Input, InputNumber, List, Modal,
@@ -209,6 +209,14 @@ export default function ProjectModelsPage() {
   const [drifting, setDrifting] = useState<number | null>(null);
   const [diagnosis, setDiagnosis] = useState<string | undefined>();
 
+  // The project health badge links here as ?model={id}, so a click-through lands on the
+  // model that raised it. It seeds the selection rather than driving it: the parameter is
+  // applied once per value, so the user's next click is not overridden, and an id this
+  // project does not have leaves the default selection alone.
+  const [searchParams] = useSearchParams();
+  const linkedId = searchParams.get('model');
+  const seededFrom = useRef<string | null>(null);
+
   const { data: upload } = useQuery({ queryKey: ['uploadStatus'], queryFn: getUploadStatus });
 
   const { data: models = [], isLoading } = useQuery({
@@ -232,6 +240,16 @@ export default function ProjectModelsPage() {
   useEffect(() => {
     setDiagnosis(undefined);
   }, [selectedId]);
+
+  useEffect(() => {
+    if (!linkedId || seededFrom.current === linkedId) {
+      return;
+    }
+    if (models.some((m) => m.id === linkedId)) {
+      seededFrom.current = linkedId;
+      setSelectedId(linkedId);
+    }
+  }, [linkedId, models]);
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['models'] });

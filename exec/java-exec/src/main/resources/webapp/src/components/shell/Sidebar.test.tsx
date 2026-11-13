@@ -56,4 +56,32 @@ describe('Sidebar', () => {
     fireEvent.click(await screen.findByText('Alpha Project'));
     expect(screen.getByTestId('location')).toHaveTextContent('/projects/p1/chat');
   });
+
+  it('lists the project Models tab beside its other sections', async () => {
+    // A sibling test leaves its expanded project in localStorage.
+    localStorage.removeItem('drill-shell-expanded-projects');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <AppChromeProvider>
+            <MemoryRouter
+              initialEntries={['/projects']}
+              future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+            >
+              <Sidebar />
+              <Location />
+            </MemoryRouter>
+          </AppChromeProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await screen.findByText('Alpha Project');
+
+    // The project's sub-nav only exists once the row is expanded.
+    fireEvent.click(screen.getByLabelText('Expand'));
+    fireEvent.click(await screen.findByText('Models'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/projects/p1/models');
+  });
 });

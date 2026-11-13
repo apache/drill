@@ -40,6 +40,7 @@ import {
   PartitionOutlined,
   FieldTimeOutlined as WorkflowIcon,
   MessageOutlined,
+  ExperimentOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { listTabs } from '../../api/tabs';
@@ -151,6 +152,9 @@ const BASE_PROJECT_SECTIONS: ProjectSection[] = [
   { key: 'visualizations', label: 'Visualizations', icon: <BarChartOutlined /> },
   { key: 'dashboards', label: 'Dashboards', icon: <DashboardOutlined /> },
   { key: 'datasources', label: 'Data Sources', icon: <DatabaseOutlined /> },
+  // Registered models sit beside the project's other data sections: the Models tab is
+  // reachable here and from a health-badge item, and nowhere else.
+  { key: 'models', label: 'Models', icon: <ExperimentOutlined /> },
 ];
 
 const WORKFLOWS_SECTION: ProjectSection = {

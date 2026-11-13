@@ -87,7 +87,7 @@ Pin and order state is persisted to `localStorage` via `usePinnedRecentProjects.
 
 ### Per-project sub-nav
 
-Each project row expands (via chevron click) into a sub-nav. `BASE_PROJECT_SECTIONS` (`Sidebar.tsx:138-144`):
+Each project row expands (via chevron click) into a sub-nav. `BASE_PROJECT_SECTIONS` (`Sidebar.tsx`):
 
 ```ts
 [
@@ -97,6 +97,7 @@ Each project row expands (via chevron click) into a sub-nav. `BASE_PROJECT_SECTI
   { key: 'visualizations',  label: 'Visualizations', icon: <BarChartOutlined /> },
   { key: 'dashboards',      label: 'Dashboards',     icon: <DashboardOutlined /> },
   { key: 'datasources',     label: 'Data Sources',   icon: <DatabaseOutlined /> },
+  { key: 'models',          label: 'Models',         icon: <ExperimentOutlined /> },
 ]
 ```
 
