@@ -149,6 +149,31 @@ public class TestDriftMonitor extends ClusterTest {
   // ---------------------------------------------------------------- the tests
 
   @Test
+  public void checkStoresFileMissingSoTheBadgeAndDiagnosisSeeIt() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    DriftMonitor gone = new DriftMonitor(stores(), queries, mailer, slotKey -> true, (path, user) -> false);
+
+    ModelRegistration after = gone.check(m);
+
+    // The state is stored, not overlaid at read time: the health endpoint and the
+    // diagnosis endpoint both read the store, and neither probes the file system.
+    assertEquals(ModelRegistration.HealthState.FILE_MISSING, after.healthState);
+    assertEquals(ModelRegistration.HealthState.FILE_MISSING,
+        stores().models().get(m.id).healthState);
+    assertEquals(ProjectHealthResources.WARN,
+        ProjectHealthResources.modelLevel(stores().models().get(m.id).healthState));
+    assertNull(after.driftPsi);
+    // A model that cannot be read cannot be profiled, so nothing was run.
+    assertTrue(queries.sqls.isEmpty());
+    DriftSeries.Point last = series(m).points.get(series(m).points.size() - 1);
+    assertEquals(ModelRegistration.HealthState.FILE_MISSING, last.state);
+    assertNotNull(last.detail);
+    assertNull(last.psi);
+  }
+
+  @Test
   public void checkStoresPsiAndState() throws Exception {
     ModelRegistration m = register(TRAINING_SQL);
     queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));

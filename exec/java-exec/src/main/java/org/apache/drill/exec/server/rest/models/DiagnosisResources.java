@@ -189,7 +189,10 @@ public class DiagnosisResources {
         new ModelStores(storeProvider, workManager),
         runner.stores().runs(),
         ProjectResources.openStore(storeProvider, workManager),
-        runner);
+        runner,
+        // As the clicking user, like every other file access in this feature.
+        (modelPath, userName) -> ModelResources.modelFileExists(
+            workManager.getContext().getStorage(), workManager, userName, modelPath));
   }
 
   /** Drops every cached diagnosis. For tests. */
@@ -210,13 +213,21 @@ public class DiagnosisResources {
     private final PersistentStore<WorkflowRun> runs;
     private final PersistentStore<Project> projects;
     private final WorkflowServices services;
+    private final DriftMonitor.FileCheck files;
 
     Diagnoser(ModelStores models, PersistentStore<WorkflowRun> runs,
         PersistentStore<Project> projects, WorkflowServices services) {
+      this(models, runs, projects, services, (modelPath, userName) -> true);
+    }
+
+    Diagnoser(ModelStores models, PersistentStore<WorkflowRun> runs,
+        PersistentStore<Project> projects, WorkflowServices services,
+        DriftMonitor.FileCheck files) {
       this.models = models;
       this.runs = runs;
       this.projects = projects;
       this.services = services;
+      this.files = files;
     }
 
     /**
@@ -351,12 +362,24 @@ public class DiagnosisResources {
 
       Failure failure = new Failure(MODEL, model.name);
       failure.status = model.healthState;
-      boolean broken = ModelRegistration.HealthState.SCHEMA_CHANGED.equals(model.healthState)
+      // One model, one probe, on a click: a check writes file-missing into the stored
+      // state, but a file that went since then would otherwise be diagnosed as whatever
+      // monitoring last measured, while the Models tab already calls it file-missing.
+      // The health endpoint cannot do this — it runs for every project on the Projects
+      // page — so the badge is the one that waits for the next check.
+      boolean fileMissing = !files.exists(model.modelPath, user);
+      if (fileMissing) {
+        failure.status = ModelRegistration.HealthState.FILE_MISSING;
+      }
+      boolean broken = fileMissing
+          || ModelRegistration.HealthState.SCHEMA_CHANGED.equals(model.healthState)
           || ModelRegistration.HealthState.FILE_MISSING.equals(model.healthState);
       String detail = latestDetail(id, broken);
       if (broken) {
         failure.errorText = detail != null ? detail
-            : "The last drift check reported " + model.healthState + " without a detail";
+            : fileMissing
+                ? "The model file " + model.modelPath + " no longer resolves"
+                : "The last drift check reported " + model.healthState + " without a detail";
       } else if (detail != null) {
         // A check that could not measure at all: the detail is the only account of why.
         failure.status = DriftSeries.NOT_MEASURED;

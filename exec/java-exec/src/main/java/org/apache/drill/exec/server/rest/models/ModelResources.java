@@ -415,11 +415,24 @@ public class ModelResources {
   }
 
   private boolean modelFileExists(String modelPath) {
-    ModelFile file = resolve(modelPath);
+    return modelFileExists(storageRegistry, workManager, principal.getName(), modelPath);
+  }
+
+  /**
+   * Whether a model file still resolves to something that is there. Shared with
+   * {@link DriftMonitor}, which writes the answer into the stored state, and with
+   * {@link DiagnosisResources}, which asks on a click: the model file's semantics live
+   * here, and three places deciding separately what {@code file-missing} means is how
+   * the state ended up unreachable from two of them.
+   */
+  static boolean modelFileExists(StoragePluginRegistry registry, WorkManager workManager,
+      String user, String modelPath) {
+    ModelFile file = resolve(registry, modelPath);
     if (file == null) {
       return false;
     }
-    return asUser(() -> fileSystem(file).exists(file.path), "check", modelPath);
+    return asUser(workManager, user, () -> fileSystem(file).exists(file.path),
+        "check", modelPath);
   }
 
   /**
@@ -428,7 +441,7 @@ public class ModelResources {
    * and nothing here may reach a file its caller could not reach themselves.
    */
   private boolean deleteModelFile(String modelPath) {
-    ModelFile file = resolve(modelPath);
+    ModelFile file = resolve(storageRegistry, modelPath);
     if (file == null) {
       return false;
     }
@@ -436,7 +449,8 @@ public class ModelResources {
       logger.warn("Refusing to delete model file {}: its workspace is not writable", modelPath);
       return false;
     }
-    return asUser(() -> fileSystem(file).delete(file.path, false), "delete", modelPath);
+    return asUser(workManager, principal.getName(),
+        () -> fileSystem(file).delete(file.path, false), "delete", modelPath);
   }
 
   /**
@@ -445,10 +459,11 @@ public class ModelResources {
    * endpoints. False on any failure; the detail stays in the log, since file system
    * messages carry server-side paths.
    */
-  private boolean asUser(PrivilegedExceptionAction<Boolean> action, String what, String modelPath) {
+  private static boolean asUser(WorkManager workManager, String user,
+      PrivilegedExceptionAction<Boolean> action, String what, String modelPath) {
     try {
       if (workManager.getContext().getConfig().getBoolean(ExecConstants.IMPERSONATION_ENABLED)) {
-        return ImpersonationUtil.createProxyUgi(principal.getName()).doAs(action);
+        return ImpersonationUtil.createProxyUgi(user).doAs(action);
       }
       return action.run();
     } catch (InterruptedException e) {
@@ -476,7 +491,7 @@ public class ModelResources {
    * it starts in. Null when the plugin is absent, is not a file system plugin, or the
    * name does not resolve to a file inside its workspace.
    */
-  private ModelFile resolve(String modelPath) {
+  private static ModelFile resolve(StoragePluginRegistry registry, String modelPath) {
     if (isBlank(modelPath)) {
       return null;
     }
@@ -484,7 +499,7 @@ public class ModelResources {
     String[] parts = clean.split("\\.", 3);
     Object plugin;
     try {
-      plugin = storageRegistry.getPlugin(parts[0]);
+      plugin = registry.getPlugin(parts[0]);
     } catch (Exception e) {
       logger.debug("Cannot resolve storage plugin for model {}: {}", modelPath, e.getMessage());
       return null;

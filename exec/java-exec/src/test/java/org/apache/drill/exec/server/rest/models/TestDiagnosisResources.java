@@ -169,10 +169,16 @@ public class TestDiagnosisResources extends ClusterTest {
   }
 
   private static DiagnosisResources.Diagnoser fakeDiagnoser(WorkflowServices services) {
+    return fakeDiagnoser(services, (modelPath, user) -> true);
+  }
+
+  /** A diagnoser told what the model files on disk look like. */
+  private static DiagnosisResources.Diagnoser fakeDiagnoser(WorkflowServices services,
+      DriftMonitor.FileCheck files) {
     return new DiagnosisResources.Diagnoser(modelStores(), workflowStores().runs(),
         ProjectResources.openStore(cluster.drillbit().getContext().getStoreProvider(),
             cluster.drillbit().getManager()),
-        services);
+        services, files);
   }
 
   private static DiagnosisResources.DiagnosisRequest request(String kind, String id) {
@@ -318,6 +324,32 @@ public class TestDiagnosisResources extends ClusterTest {
       assertEquals(403, e.getResponse().getStatus());
     }
     assertEquals(0, services.calls());
+  }
+
+  @Test
+  public void aModelWhoseFileHasGoneIsDiagnosable() {
+    String p = seedProject(ME);
+    ModelRegistration m = new ModelRegistration();
+    m.id = UUID.randomUUID().toString();
+    m.projectId = p;
+    m.name = "churn";
+    m.modelPath = "dfs.root.`churn.pmml`";
+    // Stored as stable: the file went after the last check, which is exactly the case
+    // the Models tab shows as file-missing and the diagnosis used to answer empty for.
+    m.healthState = ModelRegistration.HealthState.STABLE;
+    modelStores().models().put(m.id, m);
+
+    DiagnosisResources.Diagnosis d =
+        fakeDiagnoser(services, (modelPath, user) -> false).diagnose("model", m.id, ME, false);
+
+    assertFalse(d.diagnosis.isEmpty());
+    assertTrue(services.lastPrompt(), services.lastPrompt().contains("file-missing"));
+    assertTrue(services.lastPrompt(), services.lastPrompt().contains("churn.pmml"));
+
+    // The same model with its file in place has nothing to explain.
+    assertEquals("", fakeDiagnoser(services, (modelPath, user) -> true)
+        .diagnose("model", m.id, ME, false).diagnosis);
+    assertEquals(1, services.calls());
   }
 
   @Test

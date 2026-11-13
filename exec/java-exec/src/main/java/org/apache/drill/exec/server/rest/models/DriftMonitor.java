@@ -86,6 +86,19 @@ public class DriftMonitor {
   private static final SlotClaim UNCLAIMED = slotKey -> true;
 
   /**
+   * Whether a model's file still resolves. A model whose file has gone cannot score at
+   * all, and a check is where that is noticed and written down: the project health badge
+   * and the diagnosis endpoint both read the stored state, and neither can afford a file
+   * system probe per model per request.
+   */
+  public interface FileCheck {
+    boolean exists(String modelPath, String userName);
+  }
+
+  /** Assumes every model file is there, for a caller with no storage to ask. */
+  private static final FileCheck ALL_PRESENT = (modelPath, userName) -> true;
+
+  /**
    * One lock per model id. A monitor is built per request, so an instance field could not
    * serialise anything and these have to be static. They are deliberately not striped
    * over a fixed array: a check holds its lock for as long as its query runs, up to
@@ -109,16 +122,23 @@ public class DriftMonitor {
   private final QueryRunner queries;
   private final Mailer mailer;
   private final SlotClaim claim;
+  private final FileCheck files;
 
   public DriftMonitor(ModelStores stores, QueryRunner queries, Mailer mailer) {
-    this(stores, queries, mailer, UNCLAIMED);
+    this(stores, queries, mailer, UNCLAIMED, ALL_PRESENT);
   }
 
   public DriftMonitor(ModelStores stores, QueryRunner queries, Mailer mailer, SlotClaim claim) {
+    this(stores, queries, mailer, claim, ALL_PRESENT);
+  }
+
+  public DriftMonitor(ModelStores stores, QueryRunner queries, Mailer mailer, SlotClaim claim,
+      FileCheck files) {
     this.stores = stores;
     this.queries = queries;
     this.mailer = mailer;
     this.claim = claim;
+    this.files = files;
   }
 
   /**
@@ -133,7 +153,12 @@ public class DriftMonitor {
           runner.runStatement(sql, PROFILE_ROWS, PROFILE_TIMEOUT_SECONDS, userName);
       return coerce(result == null ? null : result.rows);
     }, (to, subject, body) -> requireRunner().sendMail(to, subject, body),
-        slotKey -> requireRunner().claimSlot(slotKey));
+        slotKey -> requireRunner().claimSlot(slotKey),
+        // As the model's own monitoring user, like its queries: with impersonation on,
+        // nothing here may reach a file that user could not reach themselves.
+        (modelPath, userName) -> ModelResources.modelFileExists(
+            stores.workManager().getContext().getStorage(), stores.workManager(),
+            userName, modelPath));
   }
 
   private static WorkflowRunner requireRunner() {
@@ -173,12 +198,28 @@ public class DriftMonitor {
       stores.models().put(current.id, current);
       return current;
     }
+    String runAs = runAs(current);
+    // A model whose file has gone cannot score, which outranks anything its inputs
+    // could say, and it is cheaper to establish than a profiling query. Writing it down
+    // here is what makes it reach the health badge: that endpoint runs for every project
+    // on the Projects page and reads the store rather than probing a file per model.
+    if (!files.exists(current.modelPath, runAs)) {
+      long goneAt = System.currentTimeMillis();
+      current.lastCheckedAt = goneAt;
+      // As with an empty result: lastCheckedAt has moved, so the previous check's PSI
+      // beside it would read as a measurement that never happened.
+      current.driftPsi = null;
+      current.driftByFeature = null;
+      return finish(current, ModelRegistration.HealthState.FILE_MISSING, null,
+          "The model file " + current.modelPath + " no longer resolves, so it cannot score",
+          goneAt);
+    }
+
     ModelStores.ScoringQuery target = stores.scoringSql(current);
     if (target == null) {
       throw new IllegalStateException(
           "The scoring target " + current.scoringTarget + " does not resolve to a query");
     }
-    String runAs = runAs(current);
     if (!runAs.equals(target.owner)) {
       // Whoever can edit that query could otherwise have SQL of their choosing executed
       // with this model's access. The same guard the workflow runner applies to a

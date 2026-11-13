@@ -73,6 +73,11 @@ public class ModelStores {
     this.workManager = workManager;
   }
 
+  /** The server this instance's stores belong to, for a caller that needs its context. */
+  WorkManager workManager() {
+    return workManager;
+  }
+
   @SuppressWarnings("unchecked")
   private <V> PersistentStore<V> store(String name, Class<V> type) {
     Map<String, PersistentStore<?>> open =

@@ -179,10 +179,10 @@ it.
 - **"View scoring query" is not a deep link.** A workflow scoring target links to that workflow, but
   a saved query target links to the project's Saved Queries list without selecting anything, because
   there is no per-query route to land on.
-- **`file-missing` is a read-time value only.** The server computes it as a registration is handed
-  back and never stores it, so it shows on this page and reaches neither the project health badge
-  nor `POST /api/v1/diagnose`, both of which read the stored state. `isDiagnosable` offers the
-  Diagnose button for a `file-missing` model all the same, and unless that model's latest drift
-  point is `not-measured` the answer comes back empty and renders as "Nothing to explain".
+- **`file-missing` reaches the badge a check late.** This page and `POST /api/v1/diagnose` both
+  probe the model file, so a file that has just gone shows here and is diagnosable straight away.
+  The project health badge reads the stored `healthState` and probes nothing, because it is computed
+  for every project on the Projects page; a drift check writes `file-missing` into the store, so the
+  badge raises its warning on the next check rather than immediately.
 - The drift chart has no axis and no zoom. Its scale is the larger of 0.3 and the series maximum, so
   a quiet series does not render as noise amplified to full height.

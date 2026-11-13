@@ -117,7 +117,7 @@ The health states are:
 | `learned-baseline` | No training query was registered, so the first check's profile became the baseline. |
 | `not-monitored` | No scoring target, so there is nothing to profile. |
 | `schema-changed` | A baseline feature has no comparable counterpart in the scoring target's result. |
-| `file-missing` | The model file no longer resolves. Computed at read time and never stored. |
+| `file-missing` | The model file no longer resolves. A drift check stores it; a read overlays it. |
 
 A model with no scoring target sits in `not-monitored` for as long as that is true. It scores
 through `predict()` like any other; there is simply no input to profile and so no drift to report.
@@ -178,9 +178,15 @@ Purging a project (the irreversible delete) drops its registrations and their dr
 another project may point at them. Trashing a project does nothing to its registrations, which is
 what makes trashing reversible.
 
-A registration whose file no longer resolves reports `file-missing`, computed in `ModelResources` as
-the record is handed back and never written to the store. So a file that comes back goes on
-reporting whatever monitoring last measured, with no re-check needed.
+A registration whose file no longer resolves reports `file-missing`. There are two ways it gets
+there, and they mean the same thing: `ModelResources` overlays it as a record is handed back, so the
+Models tab says so the moment the file goes, and a drift check writes it into the stored
+`healthState`, so the project health badge and the diagnosis endpoint see it too. Both go through one
+`ModelResources.modelFileExists`, as the model's monitoring user under the sweep and as the caller on
+a read. The badge is the one that waits: it reads the store and never probes a file, so a model whose
+file has gone raises its warning on the next check rather than immediately. A check also leaves a
+`file-missing` point in the drift series, which is what the diagnosis explains. When the file comes
+back, the next check measures again and overwrites the state.
 
 One caveat on `healthState` as an existence oracle. Path resolution refuses an absolute or climbing
 name where no workspace location applies, but a plain relative name with no `..` in it still
@@ -296,6 +302,12 @@ rather than merely duplicated. A refused claim costs nothing, so it costs no bud
 Within one Drillbit, a check holds a per-model lock for its whole read-decide-write sequence, so a
 manual check racing the sweep cannot lose a series point or mail the same crossing twice.
 
+A check starts by establishing that the model file is still there, since a model that cannot be read
+cannot score and that outranks anything its inputs could say. A file that has gone stores
+`file-missing`, clears the PSI fields, appends a `file-missing` point and runs no query. A model with
+no scoring target is `not-monitored` before that test is reached and so is never checked at all: its
+file going shows on the Models tab and nowhere else.
+
 Three outcomes are worth distinguishing:
 
 * **A check that measured nothing because the scoring query returned no rows.** A scoring query can
@@ -366,10 +378,11 @@ The unmeasurable states are warnings because Drill could not measure, which is a
 from the model having drifted. An unrecognised state contributes nothing, so a future state can
 never raise an alert by accident.
 
-Note that `file-missing` is listed for completeness: the endpoint reads `healthState` straight out of
-the store, and `file-missing` is only ever computed in `ModelResources` as a record is handed back,
-so a model whose file has gone shows `file-missing` in the Models tab and contributes nothing to the
-badge.
+`file-missing` reaches the badge because a drift check stores it, not because this endpoint looks for
+it: the endpoint reads `healthState` straight out of the store and probes no files. It is computed for
+every project on the Projects page, and a file system call per registered model per request is a cost
+this badge must not carry, so a model whose file has just gone shows `file-missing` on its Models tab
+right away and raises its warning on the badge once something has checked it.
 
 On the workflow side a workflow counts as failing when its last run errored, or when the runner took
 it out of service with a status of `expired` or `owner_lost_access`. A workflow a user paused is a
@@ -422,14 +435,17 @@ clicking user, so it shows up in `/ai-analytics` beside every other provider cal
 Which model states are diagnosable:
 
 * `schema-changed`, where the prompt carries the detail from the matching drift point.
+* `file-missing`, whether the stored state says so or the endpoint's own probe does.
 * A latest drift point of `not-measured`, where that point's detail is the only account of why
   monitoring could not measure. A measured point newer than any unmeasurable one means monitoring
   recovered, and there is nothing to explain.
 
-`DiagnosisResources` also treats `file-missing` as diagnosable, but it reads `healthState` out of
-the store, where that value never appears, and no drift point carries it either. So a model whose
-file has gone is diagnosed only if its latest drift point happens to be `not-measured`, and
-otherwise answers with an empty diagnosis. The Models tab offers the button regardless. Known gap.
+`file-missing` is diagnosed from whichever of the two sources saw it first. `DiagnosisResources`
+probes the model file itself before reading the stored state, because it handles one named model on
+one click and a file that went since the last check would otherwise be diagnosed as whatever
+monitoring last measured, while the Models tab already calls it file-missing. The account of it is
+the `file-missing` drift point a check leaves, or, before any check has run, a sentence naming the
+path that no longer resolves.
 
 A `drifting` or `degraded` model is marked on the badge but is not diagnosable. Drift is a
 measurement rather than a failure: the model measured fine and the data moved, and what moved is
