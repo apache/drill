@@ -27,7 +27,7 @@ import dayjs from 'dayjs';
 import { useProjectContext } from '../contexts/ProjectContext';
 import { useCurrentUser } from '../hooks/useCurrentUser';
 import { getErrorMessage } from '../api/client';
-import { downloadProjectFileUrl } from '../api/uploads';
+import { downloadProjectFileUrl, getUploadStatus } from '../api/uploads';
 import {
   DEFAULT_THRESHOLD_DEGRADED, DEFAULT_THRESHOLD_DRIFTING, checkModel, deleteModel, diagnose,
   getDriftSeries, listModels, rebaselineModel, registerModel, updateModel,
@@ -70,17 +70,47 @@ export function canWriteProject(
   return user.username === project.owner || (project.sharedWith || []).includes(user.username);
 }
 
+/** The three parts of a model path, `plugin.workspace.`path``, with the backticks dropped. */
+export interface ParsedModelPath {
+  plugin: string;
+  workspace: string;
+  path: string;
+}
+
+/** Splits `plugin.workspace.`path``. Null when the string is not of that shape. */
+export function parseModelPath(modelPath: string): ParsedModelPath | null {
+  const m = (modelPath || '').trim().match(/^`?([^`.]+)`?\.`?([^`.]+)`?\.`?(.+?)`?$/);
+  return m ? { plugin: m[1], workspace: m[2], path: m[3] } : null;
+}
+
 /**
- * The file's own name inside the project folder, for the download URL. A model path is
- * `plugin.workspace.`path``, and an uploaded file's path is prefixed with the project id.
+ * The file name to download, or null when this model's file cannot be served.
+ *
+ * The only file endpoint Drill exposes to the UI is the project upload one,
+ * `/api/v1/projects/{id}/files/{name}/content`, and it resolves the name inside the
+ * configured upload target alone: it ignores the plugin and workspace in the model path and
+ * refuses any name containing a slash. A model file may live anywhere a workspace reaches,
+ * so most paths are not downloadable and must say so rather than serving a 400 page, or,
+ * worse, a same-named file out of the upload folder. A missing file is never downloadable.
  */
-export function modelFileName(modelPath: string, projectId?: string): string {
-  const quoted = modelPath.match(/`([^`]*)`\s*$/);
-  let path = quoted ? quoted[1] : modelPath;
-  if (projectId && path.startsWith(`${projectId}/`)) {
-    path = path.slice(projectId.length + 1);
+export function downloadFileName(
+  model: ModelRegistration,
+  projectId: string | undefined,
+  upload: { configured: boolean; plugin?: string | null; workspace?: string | null } | undefined
+): string | null {
+  if (!projectId || model.healthState === 'file-missing' || !upload?.configured) {
+    return null;
   }
-  return path;
+  const parsed = parseModelPath(model.modelPath);
+  if (!parsed || parsed.plugin !== upload.plugin || parsed.workspace !== upload.workspace) {
+    return null;
+  }
+  const prefix = `${projectId}/`;
+  if (!parsed.path.startsWith(prefix)) {
+    return null;
+  }
+  const name = parsed.path.slice(prefix.length);
+  return name && !name.includes('/') ? name : null;
 }
 
 /**
@@ -155,6 +185,8 @@ export default function ProjectModelsPage() {
   const [degraded, setDegraded] = useState<number | null>(null);
   const [drifting, setDrifting] = useState<number | null>(null);
   const [diagnosis, setDiagnosis] = useState<string | undefined>();
+
+  const { data: upload } = useQuery({ queryKey: ['upload-status'], queryFn: getUploadStatus });
 
   const { data: models = [], isLoading } = useQuery({
     queryKey: ['models', projectId],
@@ -258,6 +290,12 @@ export default function ProjectModelsPage() {
     setThresholdsOpen(true);
   };
 
+  const downloadName = selected ? downloadFileName(selected, projectId, upload) : null;
+  const downloadRefusal = selected?.healthState === 'file-missing'
+    ? 'The model file no longer resolves, so there is nothing to download.'
+    : `Drill can only serve a file from this project\u2019s upload folder, and ${selected?.modelPath} `
+      + 'is not in it. Fetch it from its own workspace instead.';
+
   const featureRows = useMemo(() => Object.entries(selected?.driftByFeature || {})
     .map(([feature, value]) => ({ key: feature, feature, psi: value }))
     .sort((a, b) => b.psi - a.psi), [selected?.driftByFeature]);
@@ -284,7 +322,19 @@ export default function ProjectModelsPage() {
               const health = HEALTH[(m.healthState || 'not-monitored') as ModelHealthState];
               return (
                 <List.Item
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={m.id === selectedId}
+                  aria-label={`${m.name}, ${health.label}`}
                   onClick={() => setSelectedId(m.id)}
+                  onKeyDown={(e) => {
+                    // Enter and Space are what a button answers to; without them the detail
+                    // panel, and so every action on this page, is mouse-only.
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedId(m.id);
+                    }
+                  }}
                   style={{
                     cursor: 'pointer',
                     background: m.id === selectedId ? 'var(--color-bg-elevated)' : undefined,
@@ -376,11 +426,15 @@ export default function ProjectModelsPage() {
                 {psi(selected.driftPsi)}
               </Descriptions.Item>
               <Descriptions.Item label="Thresholds">
-                {`degraded ${selected.thresholdDegraded ?? DEFAULT_THRESHOLD_DEGRADED}`
-                  + `, drifting ${selected.thresholdDrifting ?? DEFAULT_THRESHOLD_DRIFTING}`}
-                {selected.thresholdDegraded == null && selected.thresholdDrifting == null
-                  ? <Text type="secondary"> (shipped defaults)</Text>
-                  : <Text type="secondary"> (overridden for this model)</Text>}
+{/* Annotated per value: one override must not relabel the other's shipped default. */}
+                {`degraded ${selected.thresholdDegraded ?? DEFAULT_THRESHOLD_DEGRADED}`}
+                <Text type="secondary">
+                  {selected.thresholdDegraded == null ? ' (shipped default)' : ' (overridden)'}
+                </Text>
+                {`, drifting ${selected.thresholdDrifting ?? DEFAULT_THRESHOLD_DRIFTING}`}
+                <Text type="secondary">
+                  {selected.thresholdDrifting == null ? ' (shipped default)' : ' (overridden)'}
+                </Text>
               </Descriptions.Item>
             </Descriptions>
 
@@ -417,10 +471,24 @@ export default function ProjectModelsPage() {
               />
             )}
 
+            {(selected.healthState === 'drifting' || selected.healthState === 'degraded') && (
+              <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+                There is no diagnosis to fetch for drift itself: Prospector explains schema and
+                model-file failures, and a check that could not be measured. What moved is in the
+                per-feature table above.
+              </Paragraph>
+            )}
+
             <Space wrap style={{ marginTop: 16 }}>
-              <Button href={downloadProjectFileUrl(projectId || '', modelFileName(selected.modelPath, projectId))}>
-                Download
-              </Button>
+              {downloadName ? (
+                <Button href={downloadProjectFileUrl(projectId || '', downloadName)}>Download</Button>
+              ) : (
+                <Tooltip title={downloadRefusal} mouseEnterDelay={0}>
+                  <span>
+                    <Button disabled>Download</Button>
+                  </span>
+                </Tooltip>
+              )}
               {isDiagnosable(selected, points) && (
                 <Button loading={explain.isPending} onClick={() => explain.mutate(selected.id as string)}>
                   Diagnose
@@ -428,6 +496,9 @@ export default function ProjectModelsPage() {
               )}
               {canWrite && (
                 <>
+                  {/* The disabled Button needs the wrapping span: antd Tooltip binds its
+                      listeners to the child, and a disabled button fires no pointer events.
+                      A test hovers that span, so keep Tooltip > span > Button as it is. */}
                   <Tooltip title={RETRAIN_DISABLED} mouseEnterDelay={0}>
                     <span>
                       <Button disabled>Retrain</Button>
@@ -476,12 +547,23 @@ export default function ProjectModelsPage() {
         open={rebaselineOpen}
         title="Re-baseline"
         okText="Re-baseline now"
-        okButtonProps={{ loading: rebaseline.isPending }}
+        okButtonProps={{ loading: rebaseline.isPending, disabled: !rebaselineQuery.trim() }}
         onCancel={() => setRebaselineOpen(false)}
-        onOk={() => selected?.id && rebaseline.mutate({ id: selected.id, query: rebaselineQuery })}
+        onOk={() => {
+          // Never send an empty query: the server reads that as "use the stored training query",
+          // so emptying the box would silently re-run the old one.
+          const query = rebaselineQuery.trim();
+          if (selected?.id && query) {
+            rebaseline.mutate({ id: selected.id, query });
+          }
+        }}
       >
         <Paragraph type="secondary">
           This resets the drift signal everyone in the project sees, and the query runs as you.
+          {selected?.trainingQuery
+            ? ' Editing the query here does not change the registered training query.'
+            : ' No training query is registered, so there is nothing to prefill: supply the SQL whose'
+              + ' result should become the baseline.'}
         </Paragraph>
         <Input.TextArea
           aria-label="Baseline query"
@@ -495,12 +577,12 @@ export default function ProjectModelsPage() {
         open={replaceOpen}
         title="Replace model file"
         okText="Replace"
-        okButtonProps={{ loading: replaceRegistration.isPending }}
+        okButtonProps={{ loading: replaceRegistration.isPending, disabled: !replacePath.trim() }}
         onCancel={() => setReplaceOpen(false)}
         onOk={() => {
-          if (selected) {
+          if (selected && replacePath.trim()) {
             replaceRegistration.mutate(
-              { model: selected, changes: { modelPath: replacePath } },
+              { model: selected, changes: { modelPath: replacePath.trim() } },
               { onSuccess: () => setReplaceOpen(false) }
             );
           }

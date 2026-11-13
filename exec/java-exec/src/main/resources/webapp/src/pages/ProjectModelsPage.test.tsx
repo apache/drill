@@ -19,7 +19,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import ProjectModelsPage from './ProjectModelsPage';
+import ProjectModelsPage, {
+  canWriteProject, downloadFileName, isDiagnosable, parseModelPath,
+} from './ProjectModelsPage';
 import type { DriftSeries, ModelRegistration } from '../types/model';
 import type { Project } from '../types';
 
@@ -65,6 +67,12 @@ const gone: ModelRegistration = {
   healthState: 'file-missing',
 };
 
+/** One threshold overridden, the other left on its shipped default. */
+const halfTuned: ModelRegistration = {
+  ...churn, id: 'm4', name: 'Tenure', healthState: 'degraded', driftPsi: 0.21,
+  thresholdDegraded: 0.2, thresholdDrifting: null,
+};
+
 const series: DriftSeries = {
   modelId: 'm1',
   points: [
@@ -80,7 +88,7 @@ const project = {
   createdAt: 1, updatedAt: 1,
 } as Project;
 
-const listModels = vi.fn(async () => [churn, fresh, gone]);
+const listModels = vi.fn(async (): Promise<ModelRegistration[]> => []);
 const getDriftSeries = vi.fn(async () => series);
 const updateModel = vi.fn(async (_id: string, m: ModelRegistration) => m);
 const deleteModel = vi.fn(async () => undefined);
@@ -103,6 +111,16 @@ vi.mock('../api/models', () => ({
 }));
 
 let currentUser = { username: 'me', isAdmin: false, authEnabled: true };
+
+// The upload target the project's files endpoint serves from. Only a model file inside it
+// can be downloaded; everything else must say so rather than 400 on a raw anchor.
+vi.mock('../api/uploads', () => ({
+  getUploadStatus: vi.fn(async () => ({
+    configured: true, plugin: 'dfs', workspace: 'uploads', maxSizeBytes: 1024,
+  })),
+  downloadProjectFileUrl: (projectId: string, name: string) =>
+    `/api/v1/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(name)}/content`,
+}));
 
 vi.mock('../hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({
@@ -144,7 +162,7 @@ describe('ProjectModelsPage', () => {
   beforeEach(() => {
     currentUser = { username: 'me', isAdmin: false, authEnabled: true };
     vi.clearAllMocks();
-    listModels.mockResolvedValue([churn, fresh, gone]);
+    listModels.mockResolvedValue([churn, fresh, gone, halfTuned]);
     getDriftSeries.mockResolvedValue(series);
     updateModel.mockImplementation(async (_id, m) => m);
     deleteModel.mockResolvedValue(undefined);
@@ -171,7 +189,7 @@ describe('ProjectModelsPage', () => {
     expect(panel).toHaveTextContent('0.011');
     // The aggregate is the worst feature, not an average, and must say so.
     expect(panel).toHaveTextContent('Drift PSI (worst feature)');
-    expect(panel).not.toHaveTextContent(/mean|average PSI/i);
+    expect(panel).not.toHaveTextContent(/\bmean\b|average PSI/i);
   });
 
   it('shows "Learned baseline" wording for a model with no training query', async () => {
@@ -196,7 +214,8 @@ describe('ProjectModelsPage', () => {
     renderPage();
     await select('Churn');
     await screen.findByTestId('model-detail');
-    expect(screen.getByRole('link', { name: /download/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /download/i }))
+      .toHaveAttribute('href', '/api/v1/projects/p1/files/churn.pmml/content');
     expect(screen.queryByRole('button', { name: /re-baseline/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /retrain/i })).toBeNull();
@@ -228,6 +247,48 @@ describe('ProjectModelsPage', () => {
       .toHaveBeenCalledWith('m1', 'SELECT tenure FROM dfs.`train2.csv`'));
   });
 
+  it('calls a threshold a shipped default or an override per value', async () => {
+    renderPage();
+    await select('Tenure');
+    const panel = await screen.findByTestId('model-detail');
+    expect(panel).toHaveTextContent('degraded 0.2 (overridden), drifting 0.25 (shipped default)');
+    // A marked model the diagnosis endpoint cannot explain says so instead of staying silent.
+    expect(screen.queryByRole('button', { name: /^diagnose$/i })).toBeNull();
+    expect(panel).toHaveTextContent(/no diagnosis to fetch for drift itself/i);
+  });
+
+  it('refuses to submit an empty re-baseline query or model path', async () => {
+    renderPage();
+    await select('Churn');
+    fireEvent.click(await screen.findByRole('button', { name: /re-baseline/i }));
+    const query = await screen.findByLabelText(/baseline query/i);
+    fireEvent.change(query, { target: { value: '   ' } });
+    // An empty query means "use the stored training query" to the server, so emptying the
+    // box must not submit and silently re-run the old one.
+    expect(await screen.findByRole('button', { name: /^re-baseline now$/i })).toBeDisabled();
+    expect(rebaselineModel).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+
+    fireEvent.click(await screen.findByRole('button', { name: /replace model file/i }));
+    const path = await screen.findByLabelText(/new model file path/i);
+    fireEvent.change(path, { target: { value: '' } });
+    expect(await screen.findByRole('button', { name: /^replace$/i })).toBeDisabled();
+    expect(updateModel).not.toHaveBeenCalled();
+  });
+
+  it('selects a model from the keyboard', async () => {
+    renderPage();
+    const row = await screen.findByRole('button', { name: /Churn, Stable/ });
+    expect(row).toHaveAttribute('tabIndex', '0');
+    expect(row).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(await screen.findByTestId('model-detail')).toHaveTextContent('Churn');
+    expect(screen.getByRole('button', { name: /Churn, Stable/ })).toHaveAttribute('aria-pressed', 'true');
+    // Space selects too, as a button does.
+    fireEvent.keyDown(await screen.findByRole('button', { name: /Fraud, Learned baseline/ }), { key: ' ' });
+    await waitFor(() => expect(screen.getByTestId('model-detail')).toHaveTextContent('Fraud'));
+  });
+
   it('renders a "File missing" state offering Replace model file', async () => {
     renderPage();
     await select('Uplift');
@@ -239,12 +300,112 @@ describe('ProjectModelsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^replace$/i }));
     // The PUT is a full replace, so every editable field must travel with it or the
     // server clears the training query, the scoring target and the thresholds.
-    await waitFor(() => expect(updateModel).toHaveBeenCalledWith('m3', expect.objectContaining({
-      name: 'Uplift',
-      modelPath: 'dfs.`uploads`.`p1/uplift-v2.pmml`',
-      trainingQuery: 'SELECT a, b FROM dfs.`uplift.csv`',
-      scoringTarget: 'wf-9',
-      scoringTargetType: 'workflow',
-    })));
+    await waitFor(() => expect(updateModel).toHaveBeenCalledWith('m3', {
+      ...gone, modelPath: 'dfs.`uploads`.`p1/uplift-v2.pmml`',
+    }));
+    // A missing file cannot be served, so Download is inert rather than a dead link.
+    expect(screen.queryByRole('link', { name: /download/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /download/i })).toBeDisabled();
+  });
+});
+
+describe('parseModelPath', () => {
+  it('splits a backticked path', () => {
+    expect(parseModelPath('dfs.`uploads`.`p1/churn.pmml`'))
+      .toEqual({ plugin: 'dfs', workspace: 'uploads', path: 'p1/churn.pmml' });
+  });
+  it('splits an unquoted path', () => {
+    expect(parseModelPath('dfs.models.churn.pmml'))
+      .toEqual({ plugin: 'dfs', workspace: 'models', path: 'churn.pmml' });
+  });
+  it('rejects a string that is not a three-part path', () => {
+    expect(parseModelPath('churn.pmml')).toBeNull();
+    expect(parseModelPath('')).toBeNull();
+  });
+});
+
+describe('downloadFileName', () => {
+  const upload = { configured: true, plugin: 'dfs', workspace: 'uploads' };
+  const at = (modelPath: string, extra: Partial<ModelRegistration> = {}) =>
+    ({ ...churn, modelPath, ...extra });
+
+  it('names the file for a model inside the project upload folder', () => {
+    expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`'), 'p1', upload)).toBe('churn.pmml');
+  });
+  it('refuses a file in another workspace, which the endpoint would resolve wrongly', () => {
+    expect(downloadFileName(at('dfs.`models`.`churn.pmml`'), 'p1', upload)).toBeNull();
+  });
+  it('refuses a file under another plugin', () => {
+    expect(downloadFileName(at('s3.`uploads`.`p1/churn.pmml`'), 'p1', upload)).toBeNull();
+  });
+  it('refuses a nested name, which the endpoint rejects with a 400', () => {
+    expect(downloadFileName(at('dfs.`uploads`.`p1/sub/churn.pmml`'), 'p1', upload)).toBeNull();
+  });
+  it('refuses another project\u2019s folder', () => {
+    expect(downloadFileName(at('dfs.`uploads`.`p2/churn.pmml`'), 'p1', upload)).toBeNull();
+  });
+  it('refuses a missing file', () => {
+    expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`', { healthState: 'file-missing' }),
+      'p1', upload)).toBeNull();
+  });
+  it('refuses when no upload target is configured', () => {
+    expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`'), 'p1', { configured: false })).toBeNull();
+    expect(downloadFileName(at('dfs.`uploads`.`p1/churn.pmml`'), 'p1', undefined)).toBeNull();
+  });
+});
+
+describe('isDiagnosable', () => {
+  const measured = [{ at: 1, psi: 0.4, state: 'drifting' }];
+
+  it('diagnoses a schema change and a missing file', () => {
+    expect(isDiagnosable({ ...churn, healthState: 'schema-changed' }, measured)).toBe(true);
+    expect(isDiagnosable({ ...churn, healthState: 'file-missing' }, [])).toBe(true);
+  });
+  it('does not offer a diagnosis for drift past a threshold, which the endpoint cannot explain', () => {
+    expect(isDiagnosable({ ...churn, healthState: 'drifting' }, measured)).toBe(false);
+    expect(isDiagnosable({ ...churn, healthState: 'degraded' }, measured)).toBe(false);
+    expect(isDiagnosable({ ...churn, healthState: 'learned-baseline' }, measured)).toBe(false);
+  });
+  it('diagnoses a badge-less model whose last check measured nothing', () => {
+    expect(isDiagnosable({ ...churn, healthState: 'stable' },
+      [...measured, { at: 2, psi: null, state: 'not-measured', detail: 'the scoring query returned no rows' }]))
+      .toBe(true);
+  });
+  it('ignores an earlier not-measured point once a later check measured something', () => {
+    expect(isDiagnosable({ ...churn, healthState: 'stable' },
+      [{ at: 1, psi: null, state: 'not-measured' }, { at: 2, psi: 0.01, state: 'stable' }])).toBe(false);
+  });
+  it('offers nothing for a model that has never been checked', () => {
+    expect(isDiagnosable({ ...churn, healthState: 'stable' }, [])).toBe(false);
+  });
+});
+
+describe('canWriteProject', () => {
+  const owner = { username: 'me', isAdmin: false, authEnabled: true };
+  const editor = { username: 'pal', isAdmin: false, authEnabled: true };
+  const viewer = { username: 'nosy', isAdmin: false, authEnabled: true };
+  const admin = { username: 'root', isAdmin: true, authEnabled: true };
+  const anon = { username: 'anonymous', isAdmin: false, authEnabled: false };
+  const shared = { ...project, sharedWith: ['pal'] } as Project;
+
+  it('lets the owner write', () => {
+    expect(canWriteProject(owner, project)).toBe(true);
+  });
+  it('lets a sharedWith editor write', () => {
+    expect(canWriteProject(editor, shared)).toBe(true);
+    expect(canWriteProject(editor, project)).toBe(false);
+  });
+  it('refuses a viewer', () => {
+    expect(canWriteProject(viewer, project)).toBe(false);
+  });
+  it('lets an admin write', () => {
+    expect(canWriteProject(admin, project)).toBe(true);
+  });
+  it('lets anyone write when auth is off', () => {
+    expect(canWriteProject(anon, project)).toBe(true);
+  });
+  it('refuses when the user or the project is still loading', () => {
+    expect(canWriteProject(undefined, project)).toBe(false);
+    expect(canWriteProject(owner, undefined)).toBe(false);
   });
 });
