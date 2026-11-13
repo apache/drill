@@ -50,22 +50,32 @@ public final class DriftStats {
 
   public static final String OTHER_CATEGORY = "__other__";
 
-  /** Proportions are floored here so an empty bucket yields a finite PSI. */
-  private static final double FLOOR = 1e-6;
+  /** Absolute lower bound on the per-side floor, so PSI stays finite even for an empty side. */
+  private static final double MIN_FLOOR = 1e-12;
 
   private DriftStats() {
   }
 
-  public static Baseline profile(List<Map<String, Object>> rows, int numericBuckets) {
+  /**
+   * Captures a baseline: bucket edges come from these rows' own min and max, and
+   * the categorical cap keeps this set's most frequent values.
+   *
+   * <p>Use this ONLY to capture a baseline. Never use it to profile current rows
+   * for comparison: edges derived from the current data differ from the baseline's,
+   * so a fully shifted distribution would score about 0 PSI. Profile current rows
+   * with {@link #profileAgainst(List, Baseline)}.
+   */
+  public static Baseline captureBaseline(List<Map<String, Object>> rows, int numericBuckets) {
     return profile(rows, numericBuckets, null);
   }
 
   /**
-   * Profiles current rows using the bucket edges of a baseline, so the two
-   * profiles are comparable bucket for bucket. Values outside the baseline
+   * Profiles current rows on the baseline's own buckets: its numeric edges and its
+   * retained category set (everything else folds into {@link #OTHER_CATEGORY}), so the
+   * two profiles are comparable bucket for bucket. Numeric values outside the baseline
    * range land in the first or last bucket.
    */
-  public static Baseline profile(List<Map<String, Object>> rows, Baseline reference) {
+  public static Baseline profileAgainst(List<Map<String, Object>> rows, Baseline reference) {
     return profile(rows, DEFAULT_BUCKETS, reference);
   }
 
@@ -99,7 +109,7 @@ public final class DriftStats {
         List<Double> edges = ref != null && ref.isNumeric() ? ref.edges : edgesFor(values, numericBuckets);
         features.put(name, numericProfile(values, edges));
       } else {
-        features.put(name, categoricalProfile(values));
+        features.put(name, categoricalProfile(values, ref));
       }
     }
     return new Baseline(features, rows.size(), System.currentTimeMillis());
@@ -127,7 +137,13 @@ public final class DriftStats {
     double max = edges.get(buckets);
     for (Object v : values) {
       double d = ((Number) v).doubleValue();
-      int idx = max <= min ? 0 : (int) Math.floor((d - min) / (max - min) * buckets);
+      int idx;
+      if (max <= min) {
+        // Degenerate range: the baseline saw one value. Equal goes to bucket 0, anything else to the last.
+        idx = d == min ? 0 : buckets - 1;
+      } else {
+        idx = (int) Math.floor((d - min) / (max - min) * buckets);
+      }
       counts[Math.max(0, Math.min(buckets - 1, idx))]++;
     }
     List<Long> list = new ArrayList<>();
@@ -137,10 +153,25 @@ public final class DriftStats {
     return new FeatureProfile(new ArrayList<>(edges), list, null);
   }
 
-  private static FeatureProfile categoricalProfile(List<Object> values) {
+  private static FeatureProfile categoricalProfile(List<Object> values, FeatureProfile ref) {
     Map<String, Long> tally = new LinkedHashMap<>();
     for (Object v : values) {
       tally.merge(String.valueOf(v), 1L, Long::sum);
+    }
+    if (ref != null && !ref.isNumeric() && ref.categories != null) {
+      Map<String, Long> kept = new LinkedHashMap<>();
+      long other = 0;
+      for (Map.Entry<String, Long> e : tally.entrySet()) {
+        if (ref.categories.containsKey(e.getKey()) && !OTHER_CATEGORY.equals(e.getKey())) {
+          kept.put(e.getKey(), e.getValue());
+        } else {
+          other += e.getValue();
+        }
+      }
+      if (other > 0 || ref.categories.containsKey(OTHER_CATEGORY)) {
+        kept.put(OTHER_CATEGORY, other);
+      }
+      return new FeatureProfile(null, null, kept);
     }
     if (tally.size() > MAX_CATEGORIES) {
       List<Map.Entry<String, Long>> sorted = new ArrayList<>(tally.entrySet());
@@ -164,13 +195,10 @@ public final class DriftStats {
   }
 
   public static double psi(FeatureProfile baseline, FeatureProfile current) {
-    if (baseline.isNumeric() != current.isNumeric()) {
-      throw new IllegalArgumentException("Cannot compare numeric and categorical profiles");
+    if (!comparable(baseline, current)) {
+      throw new IllegalArgumentException("Profiles are not comparable: type or bucket count differs");
     }
     if (baseline.isNumeric()) {
-      if (baseline.counts.size() != current.counts.size()) {
-        throw new IllegalArgumentException("Numeric profiles have different bucket counts");
-      }
       double[] b = new double[baseline.counts.size()];
       double[] c = new double[b.length];
       for (int i = 0; i < b.length; i++) {
@@ -192,6 +220,13 @@ public final class DriftStats {
     return psi(b, c);
   }
 
+  private static boolean comparable(FeatureProfile baseline, FeatureProfile current) {
+    if (baseline.isNumeric() != current.isNumeric()) {
+      return false;
+    }
+    return !baseline.isNumeric() || baseline.counts.size() == current.counts.size();
+  }
+
   private static double psi(double[] b, double[] c) {
     double bTotal = 0;
     double cTotal = 0;
@@ -201,8 +236,10 @@ public final class DriftStats {
     }
     double sum = 0;
     for (int i = 0; i < b.length; i++) {
-      double bp = Math.max(bTotal == 0 ? 0 : b[i] / bTotal, FLOOR);
-      double cp = Math.max(cTotal == 0 ? 0 : c[i] / cTotal, FLOOR);
+      // Half-observation floor: an empty bucket counts as half an observation on that side,
+      // so a small sample is not treated as certain evidence of an empty region.
+      double bp = Math.max(bTotal == 0 ? 0 : b[i] / bTotal, Math.max(MIN_FLOOR, bTotal == 0 ? 0 : 0.5 / bTotal));
+      double cp = Math.max(cTotal == 0 ? 0 : c[i] / cTotal, Math.max(MIN_FLOOR, cTotal == 0 ? 0 : 0.5 / cTotal));
       sum += (cp - bp) * Math.log(cp / bp);
     }
     return sum;
@@ -213,18 +250,22 @@ public final class DriftStats {
     Map<String, Double> out = new LinkedHashMap<>();
     for (Map.Entry<String, FeatureProfile> e : baseline.features.entrySet()) {
       FeatureProfile cur = current.features.get(e.getKey());
-      if (cur != null) {
+      if (cur != null && comparable(e.getValue(), cur)) {
         out.put(e.getKey(), psi(e.getValue(), cur));
       }
     }
     return out;
   }
 
-  /** Baseline features that have no counterpart in the current profile. */
+  /**
+   * Baseline features that cannot be scored: absent from the current profile, or
+   * present with a different type (numeric vs categorical) or bucket count.
+   */
   public static List<String> missingFeatures(Baseline baseline, Baseline current) {
     List<String> missing = new ArrayList<>();
     for (String name : baseline.features.keySet()) {
-      if (!current.features.containsKey(name)) {
+      FeatureProfile cur = current.features.get(name);
+      if (cur == null || !comparable(baseline.features.get(name), cur)) {
         missing.add(name);
       }
     }
