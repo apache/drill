@@ -175,8 +175,10 @@ gone.
 
 Purging a project (the irreversible delete) drops its registrations and their drift series through
 `ModelStores.deleteForProject` and leaves the model files alone, since Drill did not create them and
-another project may point at them. Trashing a project does nothing to its registrations, which is
-what makes trashing reversible.
+another project may point at them. That holds for both purge paths: the explicit `DELETE
+/{id}/purge` and the automatic purge of a project that has aged out of the trash share one
+`ProjectResources.purgeProjectData`, which is also where a project's conversations go. Trashing a
+project does nothing to its registrations, which is what makes trashing reversible.
 
 A registration whose file no longer resolves reports `file-missing`. There are two ways it gets
 there, and they mean the same thing: `ModelResources` overlays it as a record is handed back, so the

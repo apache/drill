@@ -751,8 +751,9 @@ public class ProjectResources {
         }
         if (project.getDeletedAt() < expiryCutoff && !project.isSystem()) {
           try {
-            // Conversations first: if this fails the project stays and is retried next sweep.
-            ConversationStore.get(storeProvider, workManager).deleteForProject(entry.getKey());
+            // Everything the project owns first: if this fails the project stays and is
+            // retried on the next sweep.
+            purgeProjectData(entry.getKey());
             store.delete(entry.getKey());
           } catch (Exception e) {
             logger.warn("Failed to auto-purge expired project {}: {}",
@@ -831,12 +832,7 @@ public class ProjectResources {
             .build();
       }
 
-      // Conversations first, every member's: a failure leaves a retryable project rather
-      // than private transcripts with no project to find them through.
-      ConversationStore.get(storeProvider, workManager).deleteForProject(id);
-      // Registrations go with the project; the model files they name do not, since
-      // Drill did not create them. Only purge drops them: trashing is reversible.
-      new ModelStores(storeProvider, workManager).deleteForProject(id);
+      purgeProjectData(id);
       store.delete(id);
       schemaCache().removeProject(id);
       return Response.ok(new MessageResponse("Project permanently deleted")).build();
@@ -844,6 +840,24 @@ public class ProjectResources {
       logger.error("Error purging project", e);
       throw new DrillRuntimeException("Failed to purge project: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * Everything a project owns that outlives it otherwise. Both purge paths go through
+   * here — the explicit {@code /purge} and the automatic one in {@link #listTrash()} —
+   * because they drifted apart once already: the automatic path dropped conversations
+   * and left every model registration behind forever.
+   *
+   * <p>It runs before the project record goes, so a failure leaves a project that is
+   * retried rather than data with no project to find it through. The model files a
+   * registration names are left alone: Drill did not create them, and another project
+   * may point at the same file. The schema cache is not touched here because trashing
+   * the project already dropped it, and a purge only ever follows a trash.
+   */
+  private void purgeProjectData(String projectId) {
+    // Conversations first, every member's, since they are the most private thing here.
+    ConversationStore.get(storeProvider, workManager).deleteForProject(projectId);
+    new ModelStores(storeProvider, workManager).deleteForProject(projectId);
   }
 
   // ==================== Dataset Endpoints ====================

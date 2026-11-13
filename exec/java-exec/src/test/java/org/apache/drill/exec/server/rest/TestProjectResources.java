@@ -22,18 +22,84 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import static org.junit.Assert.assertNull;
+
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.drill.exec.server.rest.ProjectResources.Project;
+import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
+import org.apache.drill.exec.server.rest.models.DriftSeries;
+import org.apache.drill.exec.server.rest.models.ModelRegistration;
+import org.apache.drill.exec.server.rest.models.ModelStores;
+import org.apache.drill.exec.store.sys.PersistentStore;
+import org.apache.drill.test.ClusterFixtureBuilder;
+import org.apache.drill.test.ClusterTest;
+import org.junit.BeforeClass;
 import org.junit.Test;
-import org.apache.drill.test.BaseTest;
 
 /**
- * Unit tests for the project read and write access rules.
+ * The project read and write access rules, and what a purge takes with the project.
  */
-public class TestProjectResources extends BaseTest {
+public class TestProjectResources extends ClusterTest {
+
+  /** Older than TRASH_TTL_MS, so the next listTrash auto-purges it. */
+  private static final long EXPIRED_AT = 1L;
+
+  @BeforeClass
+  public static void setup() throws Exception {
+    startCluster(new ClusterFixtureBuilder(dirTestWatcher));
+  }
+
+  private static ModelStores modelStores() {
+    return new ModelStores(cluster.drillbit().getContext().getStoreProvider(),
+        cluster.drillbit().getManager());
+  }
+
+  private static PersistentStore<Project> projectStore() {
+    return ProjectResources.openStore(cluster.drillbit().getContext().getStoreProvider(),
+        cluster.drillbit().getManager());
+  }
+
+  /** The resource with its injected fields filled, so listTrash runs its real sweep. */
+  private static ProjectResources resource(String user) {
+    ProjectResources resource = new ProjectResources();
+    resource.workManager = cluster.drillbit().getManager();
+    resource.storeProvider = cluster.drillbit().getContext().getStoreProvider();
+    resource.principal = new DrillUserPrincipal(user, false);
+    return resource;
+  }
+
+  /**
+   * A project that aged out of the trash has to take its model registrations with it,
+   * exactly as an explicit purge does. Otherwise the registrations outlive every way of
+   * reaching them, and nothing ever collects them.
+   */
+  @Test
+  public void autoPurgeOfAnExpiredProjectDropsItsModelRegistrations() {
+    String projectId = UUID.randomUUID().toString();
+    projectStore().put(projectId, new Project(projectId, "Expired", null, null, "owner",
+        false, null, null, null, null, null, null, null, false, 1L, 1L, null, null,
+        EXPIRED_AT));
+
+    ModelRegistration m = new ModelRegistration();
+    m.id = UUID.randomUUID().toString();
+    m.projectId = projectId;
+    m.name = "churn";
+    m.modelPath = "dfs.root.`churn.pmml`";
+    modelStores().models().put(m.id, m);
+    DriftSeries series = new DriftSeries(m.id);
+    series.append(new DriftSeries.Point(1L, 0.1, ModelRegistration.HealthState.STABLE, null));
+    modelStores().driftSeries().put(m.id, series);
+
+    resource("owner").listTrash();
+
+    assertNull(projectStore().get(projectId));
+    assertNull(modelStores().models().get(m.id));
+    assertNull(modelStores().driftSeries().get(m.id));
+  }
 
   private static Project project(boolean isPublic) {
     Project p = new Project();
