@@ -257,6 +257,13 @@ The shipped thresholds are the conventional PSI bands, and they apply with no se
 shipped default" rather than zero. The Models tab labels each value as shipped or overridden for
 that reason. Thresholds are not asked for at registration.
 
+Both `POST` and `PUT` refuse a pair that would break those bands: a degraded threshold at or above
+the drifting one leaves no degraded band at all, and a value that is not a finite number of at least
+zero makes every comparison in `DriftStats.stateFor` false, so the model would report `stable` at
+any PSI. Each null is replaced by the default it stands for before the two are compared, so an
+override of one is checked against the other's effective value. `NaN` is reachable over JSON through
+Jackson's string form, so finiteness is tested rather than assumed.
+
 **`driftPsi` is the maximum of the per-feature PSIs, never a mean.** One input that moved is enough
 to invalidate a model, and an average over a wide result set buries it: a single feature at 0.6
 across twenty stable columns averages to 0.03, well inside the stable band. The per-feature map

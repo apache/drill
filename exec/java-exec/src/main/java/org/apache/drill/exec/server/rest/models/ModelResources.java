@@ -137,6 +137,11 @@ public class ModelResources {
     if (isBlank(request.modelPath)) {
       return error(Response.Status.BAD_REQUEST, "A modelPath is required");
     }
+    Response badThresholds =
+        checkThresholds(request.thresholdDegraded, request.thresholdDrifting);
+    if (badThresholds != null) {
+      return badThresholds;
+    }
     Response refusal = checkProject(request.projectId, true);
     if (refusal != null) {
       return refusal;
@@ -206,6 +211,11 @@ public class ModelResources {
     }
     if (isBlank(request.modelPath)) {
       return error(Response.Status.BAD_REQUEST, "A modelPath is required");
+    }
+    Response badThresholds =
+        checkThresholds(request.thresholdDegraded, request.thresholdDrifting);
+    if (badThresholds != null) {
+      return badThresholds;
     }
 
     ModelRegistration updated = stored.copy();
@@ -367,6 +377,43 @@ public class ModelResources {
 
   private ModelStores stores() {
     return new ModelStores(storeProvider, workManager);
+  }
+
+  /**
+   * Null unless this threshold pair would break the bands a check reads them as. A
+   * degraded threshold at or above the drifting one deletes the degraded band, and a
+   * threshold that is not a finite number makes every comparison in
+   * {@code DriftStats.stateFor} false, so the model reports {@code stable} at any PSI.
+   *
+   * <p>Each null is replaced by the shipped default it stands for, since one override
+   * must be checked against the other's effective value. {@code NaN} is reachable
+   * through Jackson's string form ({@code "NaN"}), and the finiteness test covers the
+   * bare token too if a mapper is ever configured to accept it.
+   */
+  private static Response checkThresholds(Double degraded, Double drifting) {
+    Response bad = checkThreshold("thresholdDegraded", degraded);
+    if (bad == null) {
+      bad = checkThreshold("thresholdDrifting", drifting);
+    }
+    if (bad != null) {
+      return bad;
+    }
+    double degradedAt = degraded != null ? degraded : DriftStats.DEFAULT_DEGRADED_AT;
+    double driftingAt = drifting != null ? drifting : DriftStats.DEFAULT_DRIFTING_AT;
+    if (degradedAt >= driftingAt) {
+      return error(Response.Status.BAD_REQUEST, "thresholdDegraded (" + degradedAt
+          + ") must be below thresholdDrifting (" + driftingAt
+          + "), or the model has no degraded band; a null threshold means the shipped default");
+    }
+    return null;
+  }
+
+  private static Response checkThreshold(String name, Double value) {
+    if (value != null && (!Double.isFinite(value) || value < 0)) {
+      return error(Response.Status.BAD_REQUEST,
+          name + " must be a finite number of at least 0");
+    }
+    return null;
   }
 
   /**

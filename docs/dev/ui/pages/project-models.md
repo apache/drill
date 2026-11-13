@@ -134,7 +134,9 @@ the file has to already be somewhere a workspace reaches. The dialog says the tr
 target and thresholds are kept.
 
 **Override thresholds** writes `thresholdDegraded` and `thresholdDrifting`. Clearing both goes back
-to the shipped 0.1 and 0.25.
+to the shipped 0.1 and 0.25. `InputNumber min={0}` is the only client-side guard; the server refuses
+a degraded threshold at or above the drifting one, and anything that is not a finite number of at
+least zero, with a 400 that the page surfaces through the shared error toast.
 
 **Unregister** warns that the registration and its drift history go away and that the model file is
 left alone unless the "Also delete the model file" box is ticked, since the file may be shared or

@@ -364,6 +364,51 @@ public class TestModelResources extends ClusterTest {
     assertEquals(modelPath, store().get(id).modelPath);
   }
 
+  /**
+   * A threshold pair is read on every check and nothing else validates it. Degraded above
+   * drifting deletes the degraded band silently, and a non-numeric value makes every
+   * comparison false, so the model reads stable at any PSI.
+   */
+  @Test
+  public void thresholdsThatWouldBreakTheBandsAreRefused() throws Exception {
+    String projectId = myProject();
+    String id = call("POST", "", registration(projectId)).get("id").asText();
+
+    Map<String, Object> inverted = registration(projectId);
+    inverted.put("thresholdDegraded", 0.4);
+    inverted.put("thresholdDrifting", 0.2);
+    call("PUT", base + "/" + id, inverted, 400);
+
+    // And against the shipped default on the other side, since null means "use it".
+    Map<String, Object> pastTheDefault = registration(projectId);
+    pastTheDefault.put("thresholdDegraded", 0.4);
+    call("PUT", base + "/" + id, pastTheDefault, 400);
+
+    Map<String, Object> notANumber = registration(projectId);
+    notANumber.put("thresholdDrifting", "NaN");
+    call("PUT", base + "/" + id, notANumber, 400);
+
+    Map<String, Object> negative = registration(projectId);
+    negative.put("thresholdDegraded", -1.0);
+    call("PUT", base + "/" + id, negative, 400);
+
+    assertNull("none of them may have been stored", store().get(id).thresholdDegraded);
+    assertNull(store().get(id).thresholdDrifting);
+
+    // A pair that keeps a degraded band is taken.
+    Map<String, Object> fine = registration(projectId);
+    fine.put("thresholdDegraded", 0.2);
+    fine.put("thresholdDrifting", 0.4);
+    call("PUT", "/" + id, fine);
+    assertEquals(0.2, store().get(id).thresholdDegraded, 1e-9);
+
+    // Registration is held to the same rule.
+    Map<String, Object> bad = registration(projectId);
+    bad.put("thresholdDegraded", 0.9);
+    bad.put("thresholdDrifting", 0.1);
+    call("POST", base, bad, 400);
+  }
+
   @Test
   public void missingModelFileReportsFileMissing() throws Exception {
     Map<String, Object> body = registration(myProject());
