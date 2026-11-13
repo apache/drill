@@ -81,7 +81,11 @@ what was measured and the lasting sign of the weaker reference is the empty Trai
 beside a captured baseline. Schema changed says drift cannot be
 measured until the columns line up again. Owner lost access names the `registeredBy` user who is no
 longer a member of the project, says that is why nothing runs the scoring query any more, and points
-at Re-baseline, which reassigns the registration to the clicking user and puts it back in service.
+first at Check drift now, which re-tests membership and puts a re-added user's model straight back
+in service with the baseline and the series intact. It says that click is what restarts a stopped
+model, since the unattended sweep skips one. Re-baseline comes second: it reassigns the registration
+to the clicking user, which is the answer when the old user is gone for good, and it retires the
+baseline to do it.
 
 **The baseline reads as a row count and a time.** The server withholds the baseline's feature
 profiles from every read, because they are the training data's own distribution and a project viewer
@@ -124,7 +128,9 @@ renders a "Nothing to explain" alert that covers both cases, nothing wrong and P
 configured, since the client cannot tell them apart.
 
 **Check drift now** runs one check synchronously through `POST /{id}/check` and needs write access.
-A model is also checked unattended every 6 hours on the workflow tick.
+A model is also checked unattended every 6 hours on the workflow tick. The button is ungated by
+health state, which is what makes it the recovery for Owner lost access: the check re-tests
+membership, and the sweep never will, because a stopped model is not due.
 
 **Re-baseline** opens a dialog prefilled with the registered training query. The query is editable
 there, because a date-bounded training pull re-run verbatim would return the same rows and reset the

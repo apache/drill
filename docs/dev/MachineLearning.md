@@ -128,9 +128,15 @@ else, including probing the model file, and a model in this state is never due, 
 rather than once per interval. The marking is what a check does rather than what a read overlays,
 for the same reason `file-missing` is stored: the project health badge reads the store.
 
-Membership is project write access, because that is what registering took. Getting the model back
-into service means taking it over: a re-baseline reassigns `registeredBy` to the caller and resets
-the state, and so does an edit to the training query or the scoring target. The series carries one
+Membership is project write access, because that is what registering took. There are two ways back
+into service, and the cheap one comes first. "Check drift now" (`POST /{id}/check`) is ungated by
+health state and re-tests membership on every call, so once the user is back in `sharedWith` one
+click resumes monitoring with the baseline, the thresholds and the series untouched. Nothing else
+re-tests it: the state is not due, so the unattended sweep will not look at the model again, which
+is why the Models tab names that click. Taking the model over is the answer when the old user is not
+coming back: a re-baseline reassigns `registeredBy` to the caller and resets the state, and so does
+an edit to the training query or the scoring target, at the price of retiring the baseline and
+appending a `re-baselined` marker. The series carries one
 point naming the user who lost access and saying so, and the state contributes `warn` to the health
 badge rather than `alert`, since Drill not measuring is a different thing from a model having
 drifted. There is nothing to diagnose: the Models tab says what happened and what to do.

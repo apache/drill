@@ -446,7 +446,11 @@ export default function ProjectModelsPage() {
                 message="Monitoring is stopped"
                 description={`${selected.registeredBy} is no longer a member of this project, and `
                   + 'a model is monitored as the user who registered it, so nothing runs its '
-                  + 'scoring query any more. Re-baseline it to monitor it as yourself.'}
+                  + 'scoring query any more. If they have been added back since, Check drift now '
+                  + 'tests that again and puts the model straight back in service with its '
+                  + 'baseline and history intact; the unattended sweep leaves a stopped model '
+                  + 'alone, so that click is what restarts it. Re-baseline it to monitor it as '
+                  + 'yourself instead, which retires the baseline and starts a new one.'}
               />
             )}
             {selected.healthState === 'schema-changed' && (

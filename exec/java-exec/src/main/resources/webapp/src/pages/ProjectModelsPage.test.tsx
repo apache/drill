@@ -316,6 +316,15 @@ describe('ProjectModelsPage', () => {
     expect(screen.getAllByText('Owner lost access').length).toBeGreaterThan(0);
     expect(panel).toHaveTextContent(/alice is no longer a member of this project/i);
     expect(panel).toHaveTextContent(/re-baseline/i);
+
+    // The cheap recovery has to be named, and named first. Re-baseline retires the
+    // baseline and, with no training query, asks for SQL the reader may not have, while
+    // "Check drift now" re-tests membership and puts a re-added user back in service
+    // with the history intact.
+    const banner = screen.getByText('Monitoring is stopped').closest('.ant-alert') as HTMLElement;
+    const copy = banner.textContent ?? '';
+    expect(copy).toMatch(/check drift now/i);
+    expect(copy.search(/check drift now/i)).toBeLessThan(copy.search(/re-baseline/i));
   });
 
   it('submits the scoring target type the select shows when nobody touches it', async () => {
