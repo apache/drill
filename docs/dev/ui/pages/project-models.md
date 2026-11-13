@@ -75,7 +75,10 @@ Owner lost access (volcano). A missing `healthState` falls back to Not monitored
 **State banners.** Four states explain themselves above the provenance table. File missing says
 nothing can score until the file is back and points at Replace model file. Learned baseline says the
 baseline came from live scoring data, which already contains whatever drift had happened by then,
-and suggests registering the training query and re-baselining. Schema changed says drift cannot be
+and suggests registering the training query and re-baselining; it shows while the state says so,
+which is between the check that learned the baseline and the next one, after which the model reports
+what was measured and the lasting sign of the weaker reference is the empty Training query row
+beside a captured baseline. Schema changed says drift cannot be
 measured until the columns line up again. Owner lost access names the `registeredBy` user who is no
 longer a member of the project, says that is why nothing runs the scoring query any more, and points
 at Re-baseline, which reassigns the registration to the clicking user and puts it back in service.

@@ -140,11 +140,18 @@ through `predict()` like any other; there is simply no input to profile and so n
 Attaching a scoring target later, and letting the next check run, moves it into monitoring.
 
 A model registered without a training query is accepted. Its first check takes the scoring target's
-own profile as the baseline and the model reports `learned-baseline` from then on. That is a weaker
-reference than training data, because it cannot distinguish "the world changed" from "the world was
-already different when Drill started watching": whatever drift had happened before registration is
-baked into the reference. The UI says so on the model's detail panel rather than presenting it as
-equivalent.
+own profile as the baseline and reports `learned-baseline`. That is a weaker reference than training
+data, because it cannot distinguish "the world changed" from "the world was already different when
+Drill started watching": whatever drift had happened before registration is baked into the
+reference.
+
+`learned-baseline` is what that one check reports, not a property the registration keeps. The next
+check has a baseline to score against, so it reports `stable`, `degraded` or `drifting` like any
+other, and the state, the detail panel's banner and the amber mark on the health badge all go with
+it. Nothing stores the provenance separately and nothing needs to: a registration with a captured
+baseline and no `trainingQuery` has a learned one, which is exactly what the detail panel shows as
+"Training query: none registered" beside the captured baseline. `TestDriftMonitor`'s
+`learnedBaselineIsCapturedOnFirstCheck` pins both halves.
 
 One deviation from the design doc is worth knowing. The baseline is not captured at registration.
 `POST /api/v1/models` always stores `baseline: null`; the training query is run and profiled by the

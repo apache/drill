@@ -304,6 +304,13 @@ public class TestDriftMonitor extends ClusterTest {
     assertEquals(ModelRegistration.HealthState.STABLE, second.healthState);
     assertNotNull(second.driftPsi);
     assertEquals(first.baseline.capturedAt, second.baseline.capturedAt);
+
+    // learned-baseline is a state the first check reports, not a property the
+    // registration keeps: from here the model reports what was measured, like any other.
+    // What records the weaker reference durably is the pair of a captured baseline and no
+    // training query, which is what the detail panel shows.
+    assertNull(stores().models().get(m.id).trainingQuery);
+    assertNotNull(stores().models().get(m.id).baseline);
   }
 
   @Test
