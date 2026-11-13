@@ -46,6 +46,7 @@ import org.apache.drill.exec.server.rest.WebUserConnection.AnonWebUserConnection
 import org.apache.drill.exec.server.rest.auth.AuthDynamicFeature;
 import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
 import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal.AnonDrillUserPrincipal;
+import org.apache.drill.exec.server.rest.models.DiagnosisResources;
 import org.apache.drill.exec.server.rest.models.ModelResources;
 import org.apache.drill.exec.server.rest.models.ProjectHealthResources;
 import org.apache.drill.exec.server.rest.profile.ProfileResources;
@@ -113,6 +114,7 @@ public class DrillRestServer extends ResourceConfig {
     register(ProjectResources.class);
     register(ProjectFileResources.class);
     register(ModelResources.class);
+    register(DiagnosisResources.class);
     register(ProjectHealthResources.class);
     register(ProjectFileResources.UploadSizeFilter.class);
     register(TestConnectionResources.class);
