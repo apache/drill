@@ -147,7 +147,16 @@ public class TestModelResources extends ClusterTest {
 
   @Test
   public void registerStoresTheRegistration() throws Exception {
-    JsonNode created = call("POST", "", registration(myProject()));
+    Map<String, Object> body = registration(myProject());
+    // Every measurement field is server-owned. A planted alertedState would suppress the
+    // first real drift email, and a planted driftByFeature would paint a per-feature
+    // table out of numbers nothing measured.
+    body.put("driftPsi", 0.9);
+    body.put("lastCheckedAt", 123L);
+    body.put("alertedState", "drifting");
+    body.put("driftByFeature", java.util.Collections.singletonMap("tenure", 0.87));
+    body.put("baseline", Map.of("rowCount", 5, "capturedAt", 7, "features", Map.of()));
+    JsonNode created = call("POST", "", body);
     String id = created.get("id").asText();
     assertNotNull(id);
 
@@ -157,6 +166,16 @@ public class TestModelResources extends ClusterTest {
     assertEquals("SELECT 1 FROM (VALUES(1))", got.get("trainingQuery").asText());
     assertEquals("stable", got.get("healthState").asText());
     assertEquals(DrillUserPrincipal.ANONYMOUS_USER, got.get("registeredBy").asText());
+
+    ModelRegistration stored = store().get(id);
+    assertNull(stored.driftPsi);
+    assertNull(stored.lastCheckedAt);
+    assertNull(stored.baseline);
+    assertNull("a planted per-feature map must not be stored", stored.driftByFeature);
+    assertNull("a planted alertedState would latch the first drift alert off",
+        stored.alertedState);
+    assertFalse(got.has("driftByFeature"));
+    assertFalse(got.has("alertedState"));
   }
 
   @Test

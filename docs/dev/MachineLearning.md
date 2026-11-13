@@ -151,6 +151,13 @@ One deviation from the design doc is worth knowing. The baseline is not captured
 first drift check, which is also where the learned-baseline fallback happens. So a freshly
 registered model reports `stable` with no baseline and no PSI until something checks it.
 
+`POST` clears every server-owned measurement field whatever the body sent: `driftPsi`,
+`driftByFeature`, `lastCheckedAt`, `alertedState` and `baseline`, with `healthState` recomputed.
+Taking any of them from the body would let a project writer plant them: `alertedState: "drifting"`
+suppresses the first real drift email, since that field is what decides whether a crossing mails,
+and a `driftByFeature` map paints the detail panel's per-feature table out of numbers nothing
+measured.
+
 ### Endpoints
 
 | Endpoint | Access | Notes |

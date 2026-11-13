@@ -147,8 +147,14 @@ public class ModelResources {
     registration.registeredBy = principal.getName();
     registration.registeredAt = Instant.now().toEpochMilli();
     registration.healthState = initialHealthState(registration);
+    // Everything monitoring owns is cleared, whatever the body said: a planted
+    // alertedState of "drifting" would latch the first real drift alert off, and a
+    // planted driftByFeature would paint a per-feature table out of numbers nothing
+    // measured. The first check fills all of them in.
     registration.driftPsi = null;
+    registration.driftByFeature = null;
     registration.lastCheckedAt = null;
+    registration.alertedState = null;
     registration.baseline = null;
 
     stores().models().put(registration.id, registration);
