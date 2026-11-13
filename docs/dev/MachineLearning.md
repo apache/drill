@@ -306,6 +306,14 @@ matters because the model stores are last-write-wins: two Drillbits that both fo
 would each read, append to and write back the same series, and one of the two points would be lost
 rather than merely duplicated. A refused claim costs nothing, so it costs no budget.
 
+A claim Drill could not take at all, because the claim store is down, is treated exactly as a
+refused one: the model is logged and skipped, with nothing written. The claim is deliberately taken
+outside the sweep's try block for that reason. Counting a claim-store outage as a failed check
+would leave every due model a `not-measured` point, spend no budget doing it, and repeat on the
+next tick, so at `DriftSeries.MAX_POINTS` a model's whole measured history would be replaced by
+identical failure points within hours. The claim is also what throttles a persistently failing
+model to one point per interval, so with claims down nothing throttles either.
+
 Within one Drillbit, a check holds a per-model lock for its whole read-decide-write sequence, so a
 manual check racing the sweep cannot lose a series point or mail the same crossing twice.
 

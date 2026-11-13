@@ -331,8 +331,10 @@ public class DriftMonitor {
    * <p>At most {@link #MAX_MODELS_PER_SWEEP} per call, and only models whose slot this
    * Drillbit could claim, so two Drillbits sweeping at once do not both write the same
    * series. A claim that was refused does not spend budget: another bit is doing that
-   * model, and this one moves on to the next. One model's failure never stops another: a
-   * model whose query is broken or whose target was taken away logs and is skipped.
+   * model, and this one moves on to the next. A claim that could not be taken at all,
+   * because the claim store is down, is treated the same way and leaves the model
+   * untouched. One model's failure never stops another: a model whose query is broken or
+   * whose target was taken away logs and is skipped.
    *
    * @return how many models were checked
    */
@@ -367,12 +369,25 @@ public class DriftMonitor {
         break;
       }
       ModelRegistration model = due.get(i);
+      // The claim is taken outside the try, because a claim store that is down is not a
+      // verdict on any model: it would otherwise land every due model in the catch below,
+      // spend no budget doing it, and replace each model's measured history with
+      // identical failure points every 60 seconds for as long as the outage lasts. A
+      // claim that could not be taken is treated exactly as a refused one.
+      boolean claimed;
       try {
-        if (!claim.claim(slotKey(model, now))) {
-          // Another Drillbit has this one. It costs nothing here, so it costs no budget.
-          continue;
-        }
-        attempted++;
+        claimed = claim.claim(slotKey(model, now));
+      } catch (Exception e) {
+        logger.warn("Could not claim the drift slot for model {}; skipping it this sweep: {}",
+            model.id, e.getMessage());
+        continue;
+      }
+      if (!claimed) {
+        // Another Drillbit has this one. It costs nothing here, so it costs no budget.
+        continue;
+      }
+      attempted++;
+      try {
         check(model);
         checked++;
       } catch (InterruptedException e) {

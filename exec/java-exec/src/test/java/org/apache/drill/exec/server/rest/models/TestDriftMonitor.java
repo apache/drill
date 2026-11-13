@@ -692,6 +692,34 @@ public class TestDriftMonitor extends ClusterTest {
     assertEquals(ModelRegistration.HealthState.LEARNED_BASELINE, storedNow.healthState);
   }
 
+  /**
+   * A claim store that is down (ZooKeeper unavailable is the normal failure mode here) is
+   * not a verdict on any model. Treating it as one costs the whole measured history: the
+   * series is the only record of what was ever measured, it keeps 500 points, and a model
+   * left due is swept again every 60 seconds, so an outage would replace every model's
+   * history with identical "could not be completed" points inside nine hours.
+   */
+  @Test
+  public void aClaimStoreOutageLeavesEveryDueModelAlone() {
+    long now = System.currentTimeMillis();
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    List<ModelRegistration> registered = new ArrayList<>();
+    for (int i = 0; i < DriftMonitor.MAX_MODELS_PER_SWEEP + 3; i++) {
+      registered.add(register(null));
+    }
+    DriftMonitor broken = new DriftMonitor(stores(), queries, mailer, slot -> {
+      throw new IllegalStateException("ZooKeeper is unavailable");
+    });
+
+    assertEquals(0, broken.checkDue(now));
+
+    for (ModelRegistration m : registered) {
+      assertNull("a claim that threw must leave the series untouched", series(m));
+      assertNull(stores().models().get(m.id).lastCheckedAt);
+    }
+    assertTrue("nothing may have been executed", queries.users.isEmpty());
+  }
+
   @Test
   public void isDueSkipsModelsThatCannotBeMonitored() {
     long now = System.currentTimeMillis();
