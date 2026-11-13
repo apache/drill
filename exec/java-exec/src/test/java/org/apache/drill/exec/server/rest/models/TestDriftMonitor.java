@@ -98,10 +98,15 @@ public class TestDriftMonitor extends ClusterTest {
 
   /** Stores project {@code p1} under {@code owner}, with nobody else in it. */
   private static void seedProject(String owner) {
+    seedProject(owner, 0L);
+  }
+
+  /** The same project, with {@code deletedAt} set: non-zero puts it in the trash. */
+  private static void seedProject(String owner, long deletedAt) {
     ProjectResources.openStore(cluster.drillbit().getContext().getStoreProvider(),
         cluster.drillbit().getManager()).put("p1", new ProjectResources.Project(
             "p1", "Models", null, null, owner, false, null, null,
-            null, null, null, null, null, false, 1L, 1L, null, null, 0L));
+            null, null, null, null, null, false, 1L, 1L, null, null, deletedAt));
   }
 
   /** A registration pointing at the seeded saved query, stored and returned. */
@@ -815,6 +820,39 @@ public class TestDriftMonitor extends ClusterTest {
     assertEquals(ModelRegistration.HealthState.OWNER_LOST_ACCESS,
         monitor.check(m).healthState);
     assertTrue(queries.users.isEmpty());
+  }
+
+  /**
+   * Trashing a project is reversible by design, so it must leave the project's models in
+   * the state they were in. The sweep is the only path that reaches them while the
+   * project is in the trash, since every model endpoint answers 404 for a trashed
+   * project, and a model it retired there would come back out of the trash silently
+   * unmonitored with nobody able to see that until the restore.
+   */
+  @Test
+  public void aTrashedProjectIsNotLostAccess() throws Exception {
+    long now = System.currentTimeMillis();
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    ModelRegistration m = register(null);
+    m.healthState = ModelRegistration.HealthState.STABLE;
+    m.lastCheckedAt = now - DriftMonitor.CHECK_INTERVAL_MILLIS - 1000;
+    stores().models().put(m.id, m);
+
+    seedProject("alice", 4321L);
+
+    assertEquals("a trashed project's models are not swept", 0, monitor.checkDue(now));
+    ModelRegistration after = stores().models().get(m.id);
+    assertEquals("the state has to survive the trash",
+        ModelRegistration.HealthState.STABLE, after.healthState);
+    assertEquals(m.lastCheckedAt, after.lastCheckedAt);
+    assertNull("nothing may be appended while the project is in the trash", series(m));
+    assertTrue("and nothing may be executed for it", queries.users.isEmpty());
+
+    // Restored, and still monitored: the next sweep measures again, same baseline.
+    seedProject("alice");
+    assertEquals(1, monitor.checkDue(now));
+    assertNotNull("the restored project's model is measured again", series(m));
+    assertTrue(stores().models().get(m.id).lastCheckedAt > after.lastCheckedAt);
   }
 
   @Test

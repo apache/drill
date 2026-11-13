@@ -116,7 +116,9 @@ public class ModelStores {
    * needs project write access, so losing it is losing the right to have SQL executed
    * and a profile of its result published under that identity. Mirrors the membership
    * test {@code WorkflowRunner} applies to a scheduled workflow's owner. False for a
-   * project that is missing, purged or in the trash.
+   * project that is missing or purged, and for one in the trash, which no caller should
+   * reach: {@link #projectTrashed} takes those out of the sweep first, and every model
+   * endpoint answers 404 while the project is there.
    */
   public boolean stillAMember(String projectId, String user) {
     if (projectId == null || user == null) {
@@ -126,6 +128,24 @@ public class ModelStores {
         ProjectResources.openStore(provider, workManager).get(projectId);
     return project != null && project.getDeletedAt() <= 0
         && ProjectResources.canWrite(project, user);
+  }
+
+  /**
+   * Whether a project is in the trash. Trashing is reversible by design, so the
+   * unattended sweep leaves a trashed project's models exactly as they were rather than
+   * checking them: while the project is there every model endpoint answers 404, so a
+   * health state written now could be neither seen nor cleared until the project came
+   * back, and the model would come out of the trash silently unmonitored. A project
+   * that is missing outright is not this case: there is nothing to restore, and
+   * {@link #stillAMember} retires the model.
+   */
+  public boolean projectTrashed(String projectId) {
+    if (projectId == null) {
+      return false;
+    }
+    ProjectResources.Project project =
+        ProjectResources.openStore(provider, workManager).get(projectId);
+    return project != null && project.getDeletedAt() > 0;
   }
 
   /**

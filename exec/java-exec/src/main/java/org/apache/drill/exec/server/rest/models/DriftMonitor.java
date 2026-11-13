@@ -379,7 +379,11 @@ public class DriftMonitor {
     Iterator<Map.Entry<String, ModelRegistration>> it = stores.models().getAll();
     while (it.hasNext()) {
       ModelRegistration model = it.next().getValue();
-      if (isDue(model, now)) {
+      // Trashing a project is reversible and has to stay that way: its models keep the
+      // state they had until it is restored. The sweep is the only path that reaches
+      // them meanwhile, so the exclusion belongs here rather than in the membership
+      // test, which cannot tell "leave this alone" from "stop monitoring it".
+      if (isDue(model, now) && !stores.projectTrashed(model.projectId)) {
         due.add(model);
       }
     }
