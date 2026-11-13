@@ -99,6 +99,22 @@ public class DriftMonitor {
   private static final FileCheck ALL_PRESENT = (modelPath, userName) -> true;
 
   /**
+   * A refusal whose own message may be recorded in the drift series. A failed check's
+   * detail is generic by default, because any project reader can fetch the series while
+   * an exception message can carry SQL, paths and other users' names.
+   *
+   * <p>The scoring-target ownership collision is the exception. It is the most likely
+   * misconfiguration on the Models tab, the generic wording gives a reader nothing to
+   * act on, and the message leaks only a username that the saved query's own
+   * {@code owner} field already shows every project reader. Nothing else throws this.
+   */
+  public static class ReportableRefusal extends IllegalStateException {
+    public ReportableRefusal(String message) {
+      super(message);
+    }
+  }
+
+  /**
    * One lock per model id. A monitor is built per request, so an instance field could not
    * serialise anything and these have to be static. They are deliberately not striped
    * over a fixed array: a check holds its lock for as long as its query runs, up to
@@ -223,8 +239,10 @@ public class DriftMonitor {
     if (!runAs.equals(target.owner)) {
       // Whoever can edit that query could otherwise have SQL of their choosing executed
       // with this model's access. The same guard the workflow runner applies to a
-      // scheduled saved query.
-      throw new IllegalStateException("The scoring target is owned by " + target.owner
+      // scheduled saved query. Reportable, so an unattended sweep can put the reason in
+      // the series point rather than leaving the collision visible only to an editor who
+      // clicks "Check drift now".
+      throw new ReportableRefusal("The scoring target is owned by " + target.owner
           + ", but this model is monitored as " + runAs
           + "; point it at a query that user owns, or re-baseline it yourself");
     }
@@ -393,9 +411,12 @@ public class DriftMonitor {
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return checked;
+      } catch (ReportableRefusal e) {
+        logger.warn("Scheduled drift check refused for model {}: {}", model.id, e.getMessage());
+        recordFailedCheck(model, now, e.getMessage());
       } catch (Exception e) {
         logger.warn("Scheduled drift check failed for model {}", model.id, e);
-        recordFailedCheck(model, now);
+        recordFailedCheck(model, now, null);
       }
     }
     return checked;
@@ -411,13 +432,15 @@ public class DriftMonitor {
    * <p>The registration itself is left alone, so the model stays due and goes on
    * reporting what monitoring last actually measured. The reason is generic for the same
    * reason the mail failure is: the series is readable by any project viewer, while an
-   * exception message can carry SQL, paths and other users' names.
+   * exception message can carry SQL, paths and other users' names. {@code reason} is the
+   * one exception, carried by a {@link ReportableRefusal} whose wording is safe to show.
    */
-  private void recordFailedCheck(ModelRegistration model, long now) {
+  private void recordFailedCheck(ModelRegistration model, long now, String reason) {
     try {
       synchronized (lockFor(model.id)) {
         appendPoint(model.id, new DriftSeries.Point(now, null, DriftSeries.NOT_MEASURED,
-            "The check could not be completed; see the Drillbit log"));
+            isBlank(reason) ? "The check could not be completed; see the Drillbit log"
+                : reason));
       }
     } catch (Exception e) {
       logger.warn("Could not record the failed drift check for model {}", model.id, e);

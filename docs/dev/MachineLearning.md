@@ -336,7 +336,9 @@ Three outcomes are worth distinguishing:
   monitoring last actually measured. Without that point, a model whose scoring target was deleted
   would be indistinguishable from one that is merely overdue, forever. The point's wording is
   generic on purpose: any project reader can fetch the series, while an exception message can carry
-  SQL, paths and other users' names. The detail is in the Drillbit log.
+  SQL, paths and other users' names. The detail is in the Drillbit log. The one exception is the
+  scoring-target ownership refusal below, which is thrown as a `DriftMonitor.ReportableRefusal` and
+  recorded verbatim.
 * **A manual `POST /{id}/check`** does not record a failure point. It answers 400 with the
   exception's message, since there is a caller present to read it.
 
@@ -346,6 +348,14 @@ that query could otherwise have SQL of their choosing executed with the model's 
 consequence is that two people cannot both monitor the same saved query. The refusal message says to
 point the model at a query that user owns, or to re-baseline it yourself, which reassigns
 `registeredBy`.
+
+That message is the one failure whose own words go into the series point's `detail`, rather than the
+generic wording every other failed check gets. It is the likeliest misconfiguration on the page, and
+the generic text leaves a reader nothing to act on: before this, the only way to see the reason was
+to be a project editor and click "Check drift now" for a transient toast. It leaks a username, which
+the saved query's own `owner` field already shows every project reader, so the privacy argument for
+genericity does not apply to this one case. It also means the diagnosis prompt is given the real
+reason, since that prompt is built from the latest unmeasurable point's detail.
 
 Query results arrive from the REST runner as strings, so `DriftMonitor.coerce` converts a column back
 to numbers only when every non-blank value in it parses as one. That keeps an identifier column of

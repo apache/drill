@@ -664,12 +664,11 @@ public class TestDriftMonitor extends ClusterTest {
   @Test
   public void aFailedSweepCheckLeavesATraceInTheSeries() throws Exception {
     long now = System.currentTimeMillis();
-    String foreign = UUID.randomUUID().toString();
-    stores().savedQueries().put(foreign, new SavedQueryResources.SavedQuery(
-        foreign, "carols", null, "SELECT * FROM carols_table", null, "carol",
-        1L, 1L, null, false, 0L));
+    // A scoring target that does not resolve: the exception names the id it was given,
+    // which is the kind of detail the series keeps out.
+    String deleted = UUID.randomUUID().toString();
     ModelRegistration m = register(null);
-    m.scoringTarget = foreign;
+    m.scoringTarget = deleted;
     stores().models().put(m.id, m);
 
     assertEquals(0, monitor.checkDue(now));
@@ -683,7 +682,7 @@ public class TestDriftMonitor extends ClusterTest {
     assertNull(s.points.get(0).psi);
     assertNotNull(s.points.get(0).detail);
     assertFalse("the reason stays generic; the exception goes to the log: "
-        + s.points.get(0).detail, s.points.get(0).detail.contains("carol"));
+        + s.points.get(0).detail, s.points.get(0).detail.contains(deleted));
 
     // The record itself is untouched, so the model is still due and still reports what
     // monitoring last actually measured.
@@ -718,6 +717,37 @@ public class TestDriftMonitor extends ClusterTest {
       assertNull(stores().models().get(m.id).lastCheckedAt);
     }
     assertTrue("nothing may have been executed", queries.users.isEmpty());
+  }
+
+  /**
+   * The one failure whose own words reach the series. Two people monitoring the same
+   * saved query is the most likely misconfiguration on the Models tab, the generic
+   * wording is a dead end for everyone who cannot click "Check drift now", and the
+   * refusal leaks only a username that the saved query's own {@code owner} field already
+   * shows a project reader.
+   */
+  @Test
+  public void anOwnershipRefusalSaysSoInTheSeries() throws Exception {
+    long now = System.currentTimeMillis();
+    String foreign = UUID.randomUUID().toString();
+    stores().savedQueries().put(foreign, new SavedQueryResources.SavedQuery(
+        foreign, "carols", null, "SELECT * FROM carols_table", null, "carol",
+        1L, 1L, null, false, 0L));
+    ModelRegistration m = register(null);
+    m.scoringTarget = foreign;
+    stores().models().put(m.id, m);
+
+    assertEquals(0, monitor.checkDue(now));
+
+    DriftSeries.Point point = series(m).points.get(0);
+    assertEquals(DriftSeries.NOT_MEASURED, point.state);
+    assertNull(point.psi);
+    assertTrue("the owner is what the reader needs to know: " + point.detail,
+        point.detail.contains("carol"));
+    assertTrue("and what to do about it: " + point.detail,
+        point.detail.contains("re-baseline"));
+    // Still no SQL: only the refusal's own wording is shareable, not the query.
+    assertFalse(point.detail, point.detail.contains("carols_table"));
   }
 
   @Test
