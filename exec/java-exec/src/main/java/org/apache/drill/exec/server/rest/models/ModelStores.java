@@ -17,6 +17,8 @@
  */
 package org.apache.drill.exec.server.rest.models;
 
+import org.apache.drill.exec.server.rest.SavedQueryResources;
+import org.apache.drill.exec.server.rest.workflow.Workflow;
 import org.apache.drill.exec.store.sys.PersistentStore;
 import org.apache.drill.exec.store.sys.PersistentStoreConfig;
 import org.apache.drill.exec.store.sys.PersistentStoreProvider;
@@ -37,6 +39,16 @@ public class ModelStores {
   private static final Logger logger = LoggerFactory.getLogger(ModelStores.class);
 
   static final String MODELS = "drill.sqllab.models";
+  static final String DRIFT_SERIES = "drill.sqllab.model_drift";
+
+  /**
+   * The saved query and workflow stores a scoring target resolves through. They are
+   * opened here rather than through {@code WorkflowStores} so they come from the same
+   * shared map as the model stores: a provider hands back a fresh store object per call,
+   * and two instances over a write-disabled provider would not see each other's writes.
+   */
+  static final String SAVED_QUERIES = "drill.sqllab.saved_queries";
+  static final String WORKFLOWS = "drill.sqllab.workflows";
 
   /**
    * The stores opened per provider. It has to be shared: a provider hands back a fresh
@@ -79,6 +91,44 @@ public class ModelStores {
     return store(MODELS, ModelRegistration.class);
   }
 
+  /** One drift history per model, keyed by model id. */
+  public PersistentStore<DriftSeries> driftSeries() {
+    return store(DRIFT_SERIES, DriftSeries.class);
+  }
+
+  public PersistentStore<SavedQueryResources.SavedQuery> savedQueries() {
+    return store(SAVED_QUERIES, SavedQueryResources.SavedQuery.class);
+  }
+
+  public PersistentStore<Workflow> workflows() {
+    return store(WORKFLOWS, Workflow.class);
+  }
+
+  /**
+   * The SQL a registration's scoring target reads, or null when the target does not
+   * resolve: no target, a deleted saved query, a workflow that is gone or one that
+   * points at a saved query that is.
+   */
+  public String scoringSql(ModelRegistration registration) {
+    if (registration == null || registration.scoringTarget == null
+        || registration.scoringTarget.trim().isEmpty()) {
+      return null;
+    }
+    String savedQueryId = registration.scoringTarget;
+    if ("workflow".equals(registration.scoringTargetType)) {
+      Workflow workflow = workflows().get(registration.scoringTarget);
+      if (workflow == null || workflow.savedQueryId == null) {
+        return null;
+      }
+      savedQueryId = workflow.savedQueryId;
+    }
+    SavedQueryResources.SavedQuery query = savedQueries().get(savedQueryId);
+    if (query == null || query.getDeletedAt() > 0) {
+      return null;
+    }
+    return query.getSql();
+  }
+
   /** Every registration belonging to a project. */
   public List<ModelRegistration> forProject(String projectId) {
     List<ModelRegistration> out = new ArrayList<>();
@@ -103,6 +153,7 @@ public class ModelStores {
     for (ModelRegistration registration : forProject(projectId)) {
       try {
         models().delete(registration.id);
+        driftSeries().delete(registration.id);
       } catch (Exception e) {
         logger.warn("Failed to remove model registration {} for project {}: {}",
             registration.id, projectId, e.getMessage());

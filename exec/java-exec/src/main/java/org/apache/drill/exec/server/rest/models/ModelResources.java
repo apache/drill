@@ -95,6 +95,12 @@ public class ModelResources {
     }
   }
 
+  /** The body of a re-baseline request; an absent query means the stored training query. */
+  public static class RebaselineRequest {
+    @JsonProperty
+    public String query;
+  }
+
   // ==================== Endpoints ====================
 
   @GET
@@ -219,6 +225,63 @@ public class ModelResources {
 
     stores().models().put(id, updated);
     return Response.ok(view(updated)).build();
+  }
+
+  @POST
+  @jakarta.ws.rs.Path("/{id}/check")
+  @Produces(MediaType.APPLICATION_JSON)
+  @Operation(summary = "Check model drift",
+      description = "Profiles the model's scoring target and records the drift it finds")
+  public Response checkModel(
+      @Parameter(description = "Model ID") @PathParam("id") String id) {
+    ModelRegistration registration = stores().models().get(id);
+    if (registration == null) {
+      return error(Response.Status.NOT_FOUND, "Model not found");
+    }
+    Response refusal = checkProject(registration.projectId, true);
+    if (refusal != null) {
+      return refusal;
+    }
+    try {
+      return Response.ok(view(DriftMonitor.forServer(stores()).check(registration))).build();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return error(Response.Status.SERVICE_UNAVAILABLE, "The drift check was interrupted");
+    } catch (Exception e) {
+      logger.warn("Drift check failed for model {}", id, e);
+      return error(Response.Status.BAD_REQUEST, "Could not check this model: " + e.getMessage());
+    }
+  }
+
+  @POST
+  @jakarta.ws.rs.Path("/{id}/rebaseline")
+  @Consumes(MediaType.APPLICATION_JSON)
+  @Produces(MediaType.APPLICATION_JSON)
+  @Operation(summary = "Re-baseline model",
+      description = "Recaptures the model's baseline from a query, defaulting to its training query")
+  public Response rebaselineModel(
+      @Parameter(description = "Model ID") @PathParam("id") String id,
+      RebaselineRequest request) {
+    ModelRegistration registration = stores().models().get(id);
+    if (registration == null) {
+      return error(Response.Status.NOT_FOUND, "Model not found");
+    }
+    Response refusal = checkProject(registration.projectId, true);
+    if (refusal != null) {
+      return refusal;
+    }
+    String query = request == null ? null : request.query;
+    try {
+      return Response.ok(view(DriftMonitor.forServer(stores())
+          .rebaseline(registration, query, principal.getName()))).build();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return error(Response.Status.SERVICE_UNAVAILABLE, "The re-baseline was interrupted");
+    } catch (Exception e) {
+      logger.warn("Re-baseline failed for model {}", id, e);
+      return error(Response.Status.BAD_REQUEST,
+          "Could not re-baseline this model: " + e.getMessage());
+    }
   }
 
   @DELETE

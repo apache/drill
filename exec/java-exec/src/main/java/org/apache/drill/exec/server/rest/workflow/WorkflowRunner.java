@@ -419,6 +419,16 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
     query(sql, 1, timeoutSeconds, userName);
   }
 
+  /**
+   * Runs one statement as the named user and hands back its rows. Shared with model
+   * drift profiling, which needs the same thing a workflow run needs: a server-side
+   * query executed as a named user, honouring impersonation, cancelled on timeout.
+   */
+  public RestQueryRunner.QueryResult runStatement(String sql, int rowLimit, int timeoutSeconds,
+      String userName) throws Exception {
+    return query(List.of(sql), rowLimit, timeoutSeconds, userName);
+  }
+
   @Override
   public void sendMail(List<String> to, String subject, String body) throws Exception {
     SmtpMailer.send(stores.smtp().get(WorkflowStores.DEFAULT_KEY), to, subject, body);
