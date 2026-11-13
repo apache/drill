@@ -52,6 +52,22 @@ public class TestDriftStats extends BaseTest {
     return new Baseline(m, 100, 0L);
   }
 
+  /**
+   * The magnitude of the empty-bucket floor, which is the whole health signal: PSI is
+   * read against fixed 0.1 and 0.25 bands, and how much an empty baseline bucket
+   * contributes is what decides where a model sits in them. The floor is half an
+   * observation, {@code 0.5 / total}. Nothing else here would notice it changing: at
+   * {@code 0.1 / total} this same pair scores 3.4477 instead.
+   */
+  @Test
+  public void theEmptyBucketFloorIsHalfAnObservation() {
+    // 100 baseline rows all in the first bucket, against 50/50 across both:
+    //   bp = [1, 0.5 / 100], cp = [0.5, 0.5]
+    //   psi = (0.5 - 1) * ln(0.5 / 1) + (0.5 - 0.005) * ln(0.5 / 0.005)
+    //       = 0.3465736 + 2.2795592 = 2.6261328
+    assertEquals(2.6261328, DriftStats.psi(numeric(100, 0), numeric(50, 50)), 1e-6);
+  }
+
   @Test
   public void identicalProfilesHaveZeroPsi() {
     FeatureProfile p = numeric(10, 20, 30, 40);
