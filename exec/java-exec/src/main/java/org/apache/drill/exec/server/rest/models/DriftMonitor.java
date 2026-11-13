@@ -24,9 +24,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Runs a registered model's scoring query, profiles what it reads, and compares that
@@ -67,6 +69,25 @@ public class DriftMonitor {
   /** Sends one plain-text mail. */
   public interface Mailer {
     void send(List<String> to, String subject, String body) throws Exception;
+  }
+
+  /**
+   * One monitor per request means no instance field could serialise two checks of the
+   * same model, so the locks are static and striped: a given model id always maps to the
+   * same monitor, the set is bounded (no per-id entry to grow or evict), and two
+   * unrelated models that collide only wait for each other.
+   */
+  private static final Object[] LOCKS = new Object[64];
+
+  static {
+    for (int i = 0; i < LOCKS.length; i++) {
+      LOCKS[i] = new Object();
+    }
+  }
+
+  private static Object lockFor(String modelId) {
+    int hash = modelId == null ? 0 : modelId.hashCode();
+    return LOCKS[(hash % LOCKS.length + LOCKS.length) % LOCKS.length];
   }
 
   private final ModelStores stores;
@@ -113,6 +134,16 @@ public class DriftMonitor {
    * @return the stored registration, updated
    */
   public ModelRegistration check(ModelRegistration model) throws Exception {
+    // The whole read-decide-write sequence is one critical section: without it two
+    // concurrent checks (the tick and a manual one) read the same series, each append
+    // one point and the second write loses the first, and both can see the same
+    // pre-alert state and mail twice.
+    synchronized (lockFor(model == null ? null : model.id)) {
+      return checkLocked(model);
+    }
+  }
+
+  private ModelRegistration checkLocked(ModelRegistration model) throws Exception {
     ModelRegistration current = stored(model);
     if (isBlank(current.scoringTarget)) {
       current.healthState = ModelRegistration.HealthState.NOT_MONITORED;
@@ -120,27 +151,47 @@ public class DriftMonitor {
       stores.models().put(current.id, current);
       return current;
     }
-    String sql = stores.scoringSql(current);
-    if (sql == null) {
+    ModelStores.ScoringQuery target = stores.scoringSql(current);
+    if (target == null) {
       throw new IllegalStateException(
           "The scoring target " + current.scoringTarget + " does not resolve to a query");
+    }
+    String runAs = runAs(current);
+    if (!runAs.equals(target.owner)) {
+      // Whoever can edit that query could otherwise have SQL of their choosing executed
+      // with this model's access. The same guard the workflow runner applies to a
+      // scheduled saved query.
+      throw new IllegalStateException("The scoring target is owned by " + target.owner
+          + ", but this model is monitored as " + runAs
+          + "; point it at a query that user owns, or re-baseline it yourself");
     }
 
     // The baseline has to exist before the current rows are profiled: profileAgainst
     // needs it to supply the buckets.
     if (current.baseline == null && !isBlank(current.trainingQuery)) {
-      current.baseline = capture(profileRows(current.trainingQuery, current));
+      current.baseline = capture(requireRows(current.trainingQuery, runAs));
     }
 
-    List<Map<String, Object>> rows = profileRows(sql, current);
+    List<Map<String, Object>> rows = run(target.sql, runAs);
     long now = System.currentTimeMillis();
     current.lastCheckedAt = now;
+
+    if (rows.isEmpty()) {
+      // A scoring query can legitimately return nothing today. That is not a verdict on
+      // the model, so the state it was in stands and the gap is recorded instead. Under
+      // the unattended tick an exception here would have nowhere to land.
+      stores.models().put(current.id, current);
+      appendPoint(current.id, new DriftSeries.Point(now, null, current.healthState,
+          "The scoring target returned no rows; nothing was profiled"));
+      return current;
+    }
 
     if (current.baseline == null) {
       // Nothing to compare against and no training query: this run teaches the baseline.
       current.baseline = capture(rows);
       current.driftPsi = null;
-      return finish(current, ModelRegistration.HealthState.LEARNED_BASELINE, 0.0, null, now);
+      current.driftByFeature = null;
+      return finish(current, ModelRegistration.HealthState.LEARNED_BASELINE, null, null, now);
     }
 
     // Always profileAgainst, never captureBaseline: edges derived from the current rows
@@ -148,13 +199,12 @@ public class DriftMonitor {
     Baseline profile = DriftStats.profileAgainst(rows, current.baseline);
     List<String> missing = DriftStats.missingFeatures(current.baseline, profile);
     Map<String, Double> byFeature = DriftStats.psiByFeature(current.baseline, profile);
-    double psi = 0;
+    Double psi = null;
     for (double value : byFeature.values()) {
-      // The worst feature decides: one input that moved is enough to invalidate a model,
-      // and averaging over a wide result set would bury it.
-      psi = Math.max(psi, value);
+      psi = psi == null ? value : Math.max(psi, value);
     }
     current.driftPsi = psi;
+    current.driftByFeature = byFeature.isEmpty() ? null : byFeature;
 
     if (!missing.isEmpty()) {
       return finish(current, ModelRegistration.HealthState.SCHEMA_CHANGED, psi,
@@ -167,31 +217,95 @@ public class DriftMonitor {
     return finish(current, DriftStats.stateFor(psi, degradedAt, driftingAt), psi, null, now);
   }
 
+  // ---------------------------------------------------------------- the unattended sweep
+
+  /**
+   * How long a model's last check may be before an unattended sweep checks it again.
+   * Profiling runs a full query per model, so this is deliberately not hourly.
+   */
+  public static final long CHECK_INTERVAL_MILLIS = TimeUnit.HOURS.toMillis(6);
+
+  /**
+   * Whether an unattended sweep should check this model: it has somewhere to read from,
+   * it is not explicitly unmonitored, and its last check has aged out of the interval.
+   */
+  static boolean isDue(ModelRegistration model, long now) {
+    if (model == null || isBlank(model.scoringTarget)) {
+      return false;
+    }
+    if (ModelRegistration.HealthState.NOT_MONITORED.equals(model.healthState)) {
+      return false;
+    }
+    return model.lastCheckedAt == null
+        || now - model.lastCheckedAt >= CHECK_INTERVAL_MILLIS;
+  }
+
+  /**
+   * Checks every model that has aged out of {@link #CHECK_INTERVAL_MILLIS}, so a
+   * registration monitors itself with no setup. One model's failure never stops another:
+   * a model whose query is broken or whose target was taken away logs and is skipped.
+   *
+   * @return how many models were checked
+   */
+  public int checkDue(long now) {
+    int checked = 0;
+    List<ModelRegistration> due = new ArrayList<>();
+    Iterator<Map.Entry<String, ModelRegistration>> it = stores.models().getAll();
+    while (it.hasNext()) {
+      ModelRegistration model = it.next().getValue();
+      if (isDue(model, now)) {
+        due.add(model);
+      }
+    }
+    for (ModelRegistration model : due) {
+      try {
+        check(model);
+        checked++;
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return checked;
+      } catch (Exception e) {
+        logger.warn("Scheduled drift check failed for model {}: {}", model.id, e.getMessage());
+      }
+    }
+    return checked;
+  }
+
   /**
    * Replaces the model's baseline from {@code query} (the stored training query when
    * {@code query} is null), records {@code actor} as who did it, and leaves a marker in
    * the series so the points before it are not read against the new baseline.
+   *
+   * <p>The query runs as {@code actor} when there is one, never as the registration's
+   * existing user: the SQL may have come from the caller's own HTTP body, and running it
+   * as somebody else would execute and then hand back a profile of data the caller
+   * cannot otherwise reach.
    */
   public ModelRegistration rebaseline(ModelRegistration model, String query, String actor)
       throws Exception {
-    ModelRegistration current = stored(model);
-    String sql = isBlank(query) ? current.trainingQuery : query;
-    if (isBlank(sql)) {
-      throw new IllegalStateException(
-          "No query to re-baseline from: pass one, or give the model a training query");
+    synchronized (lockFor(model == null ? null : model.id)) {
+      ModelRegistration current = stored(model);
+      String sql = isBlank(query) ? current.trainingQuery : query;
+      if (isBlank(sql)) {
+        throw new IllegalStateException(
+            "No query to re-baseline from: pass one, or give the model a training query");
+      }
+      String runAs = isBlank(actor) ? runAs(current) : actor;
+      current.baseline = capture(requireRows(sql, runAs));
+      current.driftPsi = null;
+      current.driftByFeature = null;
+      current.healthState = ModelRegistration.HealthState.STABLE;
+      current.alertedState = ModelRegistration.HealthState.STABLE;
+      long now = System.currentTimeMillis();
+      current.lastCheckedAt = now;
+      if (!isBlank(actor)) {
+        current.registeredBy = actor;
+      }
+      stores.models().put(current.id, current);
+      appendPoint(current.id, new DriftSeries.Point(now, null, DriftSeries.REBASELINED,
+          "Baseline recaptured" + (isBlank(actor) ? "" : " by " + actor)));
+      return current;
     }
-    current.baseline = capture(profileRows(sql, current));
-    current.driftPsi = null;
-    current.healthState = ModelRegistration.HealthState.STABLE;
-    long now = System.currentTimeMillis();
-    current.lastCheckedAt = now;
-    if (!isBlank(actor)) {
-      current.registeredBy = actor;
-    }
-    stores.models().put(current.id, current);
-    appendPoint(current.id, new DriftSeries.Point(now, 0.0, DriftSeries.REBASELINED,
-        "Baseline recaptured" + (isBlank(actor) ? "" : " by " + actor)));
-    return current;
   }
 
   /** Re-baselines without changing who the registration belongs to. */
@@ -210,13 +324,21 @@ public class DriftMonitor {
     return found != null ? found.copy() : model.copy();
   }
 
-  /** Runs a profiling query as the registering user. */
-  private List<Map<String, Object>> profileRows(String sql, ModelRegistration model)
-      throws Exception {
-    String user = isBlank(model.registeredBy)
+  /** The user a model's own monitoring queries run as. */
+  private static String runAs(ModelRegistration model) {
+    return isBlank(model.registeredBy)
         ? DrillUserPrincipal.ANONYMOUS_USER : model.registeredBy;
-    List<Map<String, Object>> rows = queries.run(strip(sql), user);
-    if (rows == null || rows.isEmpty()) {
+  }
+
+  private List<Map<String, Object>> run(String sql, String userName) throws Exception {
+    List<Map<String, Object>> rows = queries.run(strip(sql), userName);
+    return rows == null ? new ArrayList<>() : rows;
+  }
+
+  /** For a query whose rows are the only thing a baseline could be built from. */
+  private List<Map<String, Object>> requireRows(String sql, String userName) throws Exception {
+    List<Map<String, Object>> rows = run(sql, userName);
+    if (rows.isEmpty()) {
       throw new IllegalStateException("The query returned no rows, so there is nothing to profile");
     }
     return rows;
@@ -243,20 +365,41 @@ public class DriftMonitor {
 
   /**
    * Stores the new state, appends the series point, and mails on the way into
-   * {@code drifting}. The transition is decided against the state already on the record,
-   * so a model that stays drifted does not mail again.
+   * {@code drifting}.
+   *
+   * <p>The transition is decided from {@code alertedState} — the last state an alert
+   * actually went out for — read from the stored record rather than from whatever the
+   * caller passed in. So a model that stays drifted does not mail again, a model that
+   * recovers and drifts again does, and a send that failed is retried on the next check
+   * instead of being latched off forever.
    */
-  private ModelRegistration finish(ModelRegistration model, String state, double psi,
+  private ModelRegistration finish(ModelRegistration model, String state, Double psi,
       String detail, long now) {
-    String previous = model.healthState;
+    String alerted = model.alertedState;
     model.healthState = state;
-    stores.models().put(model.id, model);
-    appendPoint(model.id, new DriftSeries.Point(now, psi, state, detail));
-    if (ModelRegistration.HealthState.DRIFTING.equals(state)
-        && !ModelRegistration.HealthState.DRIFTING.equals(previous)) {
-      notifyDrifting(model, previous, psi);
+    String sendFailure = null;
+    if (ModelRegistration.HealthState.DRIFTING.equals(state)) {
+      if (!ModelRegistration.HealthState.DRIFTING.equals(alerted)) {
+        sendFailure = notifyDrifting(model, alerted, psi);
+        if (sendFailure == null) {
+          model.alertedState = state;
+        }
+      }
+    } else {
+      // Anything other than drifting arms the alert again.
+      model.alertedState = state;
     }
+    stores.models().put(model.id, model);
+    appendPoint(model.id, new DriftSeries.Point(now, psi, state,
+        join(detail, sendFailure == null ? null : "Drift alert could not be sent: " + sendFailure)));
     return model;
+  }
+
+  private static String join(String first, String second) {
+    if (first == null) {
+      return second;
+    }
+    return second == null ? first : first + ". " + second;
   }
 
   private void appendPoint(String modelId, DriftSeries.Point point) {
@@ -268,14 +411,20 @@ public class DriftMonitor {
     stores.driftSeries().put(modelId, series);
   }
 
-  /** Best effort: a model that drifted has drifted whether or not the mail got out. */
-  private void notifyDrifting(ModelRegistration model, String previous, double psi) {
+  /**
+   * Mails the registering user. A model that drifted has drifted whether or not the mail
+   * got out, so a failure does not fail the check.
+   *
+   * @return null when it was sent, otherwise why it was not, for the caller to record
+   */
+  private String notifyDrifting(ModelRegistration model, String previous, Double psi) {
     if (isBlank(model.registeredBy)) {
-      return;
+      return "the registration has no user to notify";
     }
     String subject = "Drill model " + model.name + " is drifting";
     String body = "The model \"" + model.name + "\" has crossed its drifting threshold.\n\n"
-        + "Population stability index: " + String.format("%.4f", psi) + "\n"
+        + "Population stability index: "
+        + (psi == null ? "not measured" : String.format("%.4f", psi)) + "\n"
         + "Previous state: " + (previous == null ? "unknown" : previous) + "\n"
         + "Model path: " + model.modelPath + "\n"
         + "Project: " + model.projectId + "\n\n"
@@ -283,8 +432,11 @@ public class DriftMonitor {
         + "and re-train or re-baseline it.";
     try {
       mailer.send(List.of(model.registeredBy), subject, body);
+      return null;
     } catch (Exception e) {
       logger.warn("Could not mail the drift alert for model {}: {}", model.id, e.getMessage());
+      String reason = e.getMessage();
+      return isBlank(reason) ? e.getClass().getSimpleName() : reason;
     }
   }
 

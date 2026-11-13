@@ -27,6 +27,7 @@ import okhttp3.Response;
 import org.apache.drill.exec.ExecConstants;
 import org.apache.drill.exec.server.Drillbit;
 import org.apache.drill.exec.server.rest.ProjectResources;
+import org.apache.drill.exec.server.rest.SavedQueryResources;
 import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
 import org.apache.drill.exec.store.sys.PersistentStore;
 import org.apache.drill.test.ClusterFixtureBuilder;
@@ -47,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -334,6 +336,164 @@ public class TestModelResources extends ClusterTest {
 
     // The stored state is untouched: only the read-time view says file-missing.
     assertEquals("stable", store().get(id).healthState);
+  }
+
+  // ==================== drift monitoring endpoints ====================
+
+  /** A saved query the model can point at, seeded straight into the store. */
+  private static String seedSavedQuery(String sql, String owner) {
+    String id = UUID.randomUUID().toString();
+    modelStores().savedQueries().put(id, new SavedQueryResources.SavedQuery(
+        id, "scoring", null, sql, null, owner, 1L, 1L, null, false, 0L));
+    return id;
+  }
+
+  private static ModelStores modelStores() {
+    return new ModelStores(cluster.drillbit().getContext().getStoreProvider(),
+        cluster.drillbit().getManager());
+  }
+
+  /** A registration whose scoring target is a real query over {@code cp.employee.json}. */
+  private static String seedMonitoredModel(String projectId, String owner) throws Exception {
+    String queryId = seedSavedQuery(
+        "SELECT employee_id, salary, position_title FROM cp.`employee.json` LIMIT 60", owner);
+    Map<String, Object> body = registration(projectId);
+    body.remove("trainingQuery");
+    body.put("scoringTarget", queryId);
+    String id = call("POST", "", body).get("id").asText();
+    if (!DrillUserPrincipal.ANONYMOUS_USER.equals(owner)) {
+      ModelRegistration stored = store().get(id);
+      stored.registeredBy = owner;
+      store().put(id, stored);
+    }
+    return id;
+  }
+
+  @Test
+  public void checkProfilesTheScoringTargetAndRecordsTheSeries() throws Exception {
+    String id = seedMonitoredModel(myProject(), DrillUserPrincipal.ANONYMOUS_USER);
+
+    JsonNode checked = call("POST", base + "/" + id + "/check", null, 200);
+
+    // No training query, so this first run learns the baseline from the scoring target.
+    assertEquals("learned-baseline", checked.get("healthState").asText());
+    assertTrue(checked.get("lastCheckedAt").asLong() > 0);
+    JsonNode features = checked.get("baseline").get("features");
+    assertNotNull(features.get("employee_id"));
+    // The REST path hands back strings; a numeric column must still profile as a histogram.
+    assertNotNull("salary should be a histogram, not a category tally",
+        features.get("salary").get("edges"));
+    assertNotNull("a text column stays categorical",
+        features.get("position_title").get("categories"));
+
+    JsonNode series = call("GET", base + "/" + id + "/drift", null, 200);
+    assertEquals(id, series.get("modelId").asText());
+    assertEquals(1, series.get("points").size());
+    assertEquals("learned-baseline", series.get("points").get(0).get("state").asText());
+
+    // The second check scores against the learned baseline and finds the same data.
+    JsonNode again = call("POST", base + "/" + id + "/check", null, 200);
+    assertEquals("stable", again.get("healthState").asText());
+    assertEquals(0.0, again.get("driftPsi").asDouble(), 1e-6);
+    assertNotNull(again.get("driftByFeature").get("salary"));
+    assertEquals(2, call("GET", base + "/" + id + "/drift", null, 200).get("points").size());
+  }
+
+  @Test
+  public void checkRefusesAScoringTargetOwnedBySomeoneElse() throws Exception {
+    String id = seedMonitoredModel(myProject(), DrillUserPrincipal.ANONYMOUS_USER);
+    ModelRegistration stored = store().get(id);
+    stored.scoringTarget = seedSavedQuery("SELECT 1 FROM (VALUES(1))", "carol");
+    store().put(id, stored);
+
+    JsonNode refused = call("POST", base + "/" + id + "/check", null, 400);
+    assertTrue(refused.get("message").asText(), refused.get("message").asText().contains("carol"));
+    assertNull(store().get(id).baseline);
+  }
+
+  @Test
+  public void checkAndRebaselineRequireWriteAccess() throws Exception {
+    String projectId = seedProject("someone-else", null,
+        java.util.Collections.singletonList(DrillUserPrincipal.ANONYMOUS_USER));
+    String id = UUID.randomUUID().toString();
+    ModelRegistration m = new ModelRegistration();
+    m.id = id;
+    m.projectId = projectId;
+    m.name = "Churn";
+    m.modelPath = modelPath;
+    m.registeredBy = "someone-else";
+    store().put(id, m);
+
+    call("POST", base + "/" + id + "/check", null, 403);
+    call("POST", base + "/" + id + "/rebaseline", null, 403);
+    // A viewer may still read the history.
+    assertNotNull(call("GET", base + "/" + id + "/drift", null, 200));
+  }
+
+  @Test
+  public void driftEndpointsAreNotFoundForAnUnknownModel() throws Exception {
+    String missing = UUID.randomUUID().toString();
+    call("POST", base + "/" + missing + "/check", null, 404);
+    call("POST", base + "/" + missing + "/rebaseline", null, 404);
+    call("GET", base + "/" + missing + "/drift", null, 404);
+  }
+
+  @Test
+  public void driftSeriesIsEmptyBeforeAnyCheck() throws Exception {
+    String id = call("POST", "", registration(myProject())).get("id").asText();
+    JsonNode series = call("GET", base + "/" + id + "/drift", null, 200);
+    assertEquals(id, series.get("modelId").asText());
+    assertEquals(0, series.get("points").size());
+  }
+
+  @Test
+  public void rebaselineRecapturesFromTheGivenQueryAndRecordsTheCaller() throws Exception {
+    String id = seedMonitoredModel(myProject(), DrillUserPrincipal.ANONYMOUS_USER);
+    ModelRegistration seeded = store().get(id);
+    seeded.registeredBy = "carol";
+    store().put(id, seeded);
+
+    JsonNode done = call("POST", base + "/" + id + "/rebaseline",
+        java.util.Collections.singletonMap("query",
+            "SELECT salary FROM cp.`employee.json` LIMIT 40"), 200);
+
+    assertNotNull(done.get("baseline").get("features").get("salary"));
+    // The caller supplied the SQL, so the caller is who it ran as and who now owns it.
+    assertEquals(DrillUserPrincipal.ANONYMOUS_USER, done.get("registeredBy").asText());
+    JsonNode series = call("GET", base + "/" + id + "/drift", null, 200);
+    assertEquals("re-baselined",
+        series.get("points").get(series.get("points").size() - 1).get("state").asText());
+  }
+
+  @Test
+  public void rebaselineWithNothingToProfileFromIsRefused() throws Exception {
+    Map<String, Object> body = registration(myProject());
+    body.remove("trainingQuery");
+    String id = call("POST", "", body).get("id").asText();
+    call("POST", base + "/" + id + "/rebaseline", null, 400);
+  }
+
+  @Test
+  public void changingWhatIsReadReassignsTheMonitoringUser() throws Exception {
+    String projectId = myProject();
+    String id = call("POST", "", registration(projectId)).get("id").asText();
+    ModelRegistration seeded = store().get(id);
+    seeded.registeredBy = "carol";
+    store().put(id, seeded);
+
+    // An unrelated edit leaves the monitoring user alone.
+    Map<String, Object> rename = registration(projectId);
+    rename.put("name", "Churn v2");
+    call("PUT", "/" + id, rename);
+    assertEquals("carol", store().get(id).registeredBy);
+
+    // Changing the SQL that monitoring executes moves it onto the editor, so nobody can
+    // plant a query that runs with another user's access.
+    Map<String, Object> resql = registration(projectId);
+    resql.put("name", "Churn v2");
+    resql.put("trainingQuery", "SELECT 2 FROM (VALUES(1))");
+    call("PUT", "/" + id, resql);
+    assertEquals(DrillUserPrincipal.ANONYMOUS_USER, store().get(id).registeredBy);
   }
 
   @Test

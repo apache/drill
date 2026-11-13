@@ -219,12 +219,38 @@ public class ModelResources {
     if (rebaselined) {
       updated.baseline = null;
       updated.driftPsi = null;
+      updated.driftByFeature = null;
       updated.lastCheckedAt = null;
+      updated.alertedState = null;
       updated.healthState = initialHealthState(updated);
+      // Monitoring executes the SQL named here as registeredBy, so whoever changes what
+      // is read becomes who it is read as. Otherwise any project writer could plant a
+      // query that then runs with the registering user's access.
+      updated.registeredBy = principal.getName();
     }
 
     stores().models().put(id, updated);
     return Response.ok(view(updated)).build();
+  }
+
+  @GET
+  @jakarta.ws.rs.Path("/{id}/drift")
+  @Produces(MediaType.APPLICATION_JSON)
+  @Operation(summary = "Get drift history",
+      description = "Returns the model's drift series, oldest point first")
+  public Response getDriftSeries(
+      @Parameter(description = "Model ID") @PathParam("id") String id) {
+    ModelRegistration registration = stores().models().get(id);
+    if (registration == null) {
+      return error(Response.Status.NOT_FOUND, "Model not found");
+    }
+    Response refusal = checkProject(registration.projectId, false);
+    if (refusal != null) {
+      return refusal;
+    }
+    DriftSeries series = stores().driftSeries().get(id);
+    // A model that has never been checked has an empty history, not a missing one.
+    return Response.ok(series != null ? series : new DriftSeries(id)).build();
   }
 
   @POST

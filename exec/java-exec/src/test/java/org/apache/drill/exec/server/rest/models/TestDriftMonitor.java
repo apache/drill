@@ -18,6 +18,7 @@
 package org.apache.drill.exec.server.rest.models;
 
 import org.apache.drill.exec.server.rest.SavedQueryResources;
+import org.apache.drill.exec.server.rest.workflow.Workflow;
 import org.apache.drill.test.ClusterFixtureBuilder;
 import org.apache.drill.test.ClusterTest;
 import org.junit.Before;
@@ -25,13 +26,20 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -150,6 +158,10 @@ public class TestDriftMonitor extends ClusterTest {
     assertEquals(after.healthState, stores().models().get(m.id).healthState);
     assertEquals("profiling runs as the registering user, not the process user",
         List.of("alice", "alice"), queries.users);
+    assertNotNull("the latest per-feature PSI is kept for the detail panel",
+        after.driftByFeature);
+    assertEquals(after.driftPsi, after.driftByFeature.get("score"), 1e-9);
+    assertEquals(after.driftByFeature, stores().models().get(m.id).driftByFeature);
 
     DriftSeries s = series(m);
     assertNotNull(s);
@@ -282,8 +294,13 @@ public class TestDriftMonitor extends ClusterTest {
     ModelRegistration after = monitor.check(m);
 
     assertEquals(ModelRegistration.HealthState.SCHEMA_CHANGED, after.healthState);
+    // Nothing overlapped, so nothing was measured: a stored 0.0 would plot as perfect
+    // stability at the moment the schema broke.
+    assertNull("no feature could be scored, so there is no PSI", after.driftPsi);
+    assertNull(after.driftByFeature);
     DriftSeries s = series(m);
     assertEquals(1, s.points.size());
+    assertNull(s.points.get(0).psi);
     assertEquals(ModelRegistration.HealthState.SCHEMA_CHANGED, s.points.get(0).state);
     assertNotNull(s.points.get(0).detail);
     assertTrue("the detail must name the column that went missing: " + s.points.get(0).detail,
@@ -360,15 +377,259 @@ public class TestDriftMonitor extends ClusterTest {
     assertNull("an all-null column has no profile", b.features.get("empty"));
   }
 
+  // ------------------------------------------------ who the queries run as
+
+  @Test
+  public void rebaselineRunsTheCallerSuppliedQueryAsTheCaller() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    String callerSql = "SELECT secret FROM alices_private_table";
+    queries.results.put(callerSql, numeric("secret", 0, 10, 100));
+
+    ModelRegistration after = monitor.rebaseline(m, callerSql, "bob");
+
+    assertEquals("a caller-supplied query must not run with the registering user's access",
+        List.of("bob"), queries.users);
+    assertEquals(List.of(callerSql), queries.sqls);
+    assertEquals("bob", after.registeredBy);
+  }
+
+  @Test
+  public void checkRefusesAScoringTargetOwnedBySomeoneElse() throws Exception {
+    String foreign = UUID.randomUUID().toString();
+    stores().savedQueries().put(foreign, new SavedQueryResources.SavedQuery(
+        foreign, "carols", null, "SELECT * FROM carols_table", null, "carol",
+        1L, 1L, null, false, 0L));
+    ModelRegistration m = register(TRAINING_SQL);
+    m.scoringTarget = foreign;
+    stores().models().put(m.id, m);
+
+    try {
+      monitor.check(m);
+      org.junit.Assert.fail("a query owned by another user must not run as the model's user");
+    } catch (IllegalStateException e) {
+      assertTrue(e.getMessage(), e.getMessage().contains("carol"));
+    }
+    assertTrue("nothing may have been executed", queries.users.isEmpty());
+    assertNull(series(m));
+  }
+
+  // ------------------------------------------------ alerting is latched separately
+
+  @Test
+  public void aFailedDriftAlertIsRetriedOnTheNextCheck() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));
+    queries.results.put(SCORING_SQL, numeric("score", 90, 10, 100));
+    mailer.failures = 1;
+
+    ModelRegistration after = monitor.check(m);
+    assertEquals(ModelRegistration.HealthState.DRIFTING, after.healthState);
+    assertEquals("the send was attempted", 1, mailer.attempts);
+    assertEquals("but nothing was delivered", 0, mailer.sent.size());
+    assertTrue("the failure belongs in the series: " + series(m).points.get(0).detail,
+        series(m).points.get(0).detail.toLowerCase().contains("alert"));
+
+    // The alert, not the health state, decides the transition, so the next check retries.
+    ModelRegistration retried = monitor.check(after);
+    assertEquals(ModelRegistration.HealthState.DRIFTING, retried.healthState);
+    assertEquals(1, mailer.sent.size());
+    assertEquals(2, mailer.attempts);
+
+    // And once it is delivered it is not sent again.
+    monitor.check(retried);
+    assertEquals(1, mailer.sent.size());
+    assertEquals(2, mailer.attempts);
+  }
+
+  @Test
+  public void transitionIsDecidedFromTheStoredStateNotTheArgument() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));
+    queries.results.put(SCORING_SQL, numeric("score", 90, 10, 100));
+    ModelRegistration after = monitor.check(m);
+    assertEquals(1, mailer.sent.size());
+
+    // A caller holding a copy from before the first check: an implementation that trusted
+    // the argument would see stable -> drifting and mail a second time.
+    ModelRegistration stale = after.copy();
+    stale.healthState = ModelRegistration.HealthState.STABLE;
+    stale.alertedState = ModelRegistration.HealthState.STABLE;
+    monitor.check(stale);
+
+    assertEquals(1, mailer.sent.size());
+  }
+
+  // ------------------------------------------------ the unattended path
+
+  @Test
+  public void anEmptyScoringResultLeavesTheStateAlone() throws Exception {
+    ModelRegistration m = register(TRAINING_SQL);
+    queries.results.put(TRAINING_SQL, numeric("score", 0, 10, 100));
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    ModelRegistration after = monitor.check(m);
+    assertEquals(ModelRegistration.HealthState.STABLE, after.healthState);
+
+    queries.results.put(SCORING_SQL, new ArrayList<>());
+    ModelRegistration empty = monitor.check(after);
+
+    assertEquals("an empty result is not a drift verdict",
+        ModelRegistration.HealthState.STABLE, empty.healthState);
+    assertNotNull(empty.lastCheckedAt);
+    DriftSeries s = series(m);
+    assertEquals(2, s.points.size());
+    assertNull(s.points.get(1).psi);
+    assertTrue("the series must say why: " + s.points.get(1).detail,
+        s.points.get(1).detail.contains("no rows"));
+  }
+
+  @Test
+  public void dueModelsAreCheckedAndFreshOnesAreNot() throws Exception {
+    long now = System.currentTimeMillis();
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+
+    ModelRegistration due = register(null);
+    due.lastCheckedAt = now - DriftMonitor.CHECK_INTERVAL_MILLIS - 1000;
+    stores().models().put(due.id, due);
+
+    ModelRegistration fresh = register(null);
+    fresh.lastCheckedAt = now;
+    stores().models().put(fresh.id, fresh);
+
+    monitor.checkDue(now);
+
+    assertNotNull("the due model was checked", series(due));
+    assertNull("the freshly checked model was left alone", series(fresh));
+  }
+
+  @Test
+  public void isDueSkipsModelsThatCannotBeMonitored() {
+    long now = System.currentTimeMillis();
+    ModelRegistration never = new ModelRegistration();
+    never.id = "x";
+    assertFalse("no scoring target, nothing to compare against",
+        DriftMonitor.isDue(never, now));
+
+    never.scoringTarget = "q";
+    never.healthState = ModelRegistration.HealthState.NOT_MONITORED;
+    assertFalse(DriftMonitor.isDue(never, now));
+
+    never.healthState = ModelRegistration.HealthState.STABLE;
+    assertTrue("never checked is due", DriftMonitor.isDue(never, now));
+
+    never.lastCheckedAt = now - DriftMonitor.CHECK_INTERVAL_MILLIS + 5000;
+    assertFalse(DriftMonitor.isDue(never, now));
+    never.lastCheckedAt = now - DriftMonitor.CHECK_INTERVAL_MILLIS - 5000;
+    assertTrue(DriftMonitor.isDue(never, now));
+  }
+
+  /**
+   * One check of a model excludes another, so the read-decide-write of the series and the
+   * alert cannot interleave. Asserted directly rather than by racing threads and hoping
+   * to observe a lost update: the first check is held inside its query, and the second
+   * must not get as far as running its own.
+   */
+  @Test
+  public void aSecondCheckOfTheSameModelWaitsForTheFirst() throws Exception {
+    ModelRegistration m = register(null);
+    queries.results.put(SCORING_SQL, numeric("score", 0, 10, 100));
+    monitor.check(m);
+    int before = queries.users.size();
+
+    CountDownLatch inTheQuery = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    queries.holdHit = inTheQuery;
+    queries.holdOn = release;
+
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> first = pool.submit(() -> monitor.check(m));
+      assertTrue("the first check should be parked inside its query",
+          inTheQuery.await(30, TimeUnit.SECONDS));
+
+      Future<?> second = pool.submit(() -> monitor.check(m));
+      assertFalse("a second check must not run while the first holds the model",
+          queries.awaitCalls(before + 2, 1500));
+
+      release.countDown();
+      first.get(30, TimeUnit.SECONDS);
+      second.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertEquals("neither check's point may be lost", 3, series(m).points.size());
+  }
+
+  // ------------------------------------------------ scoring target resolution
+
+  @Test
+  public void scoringSqlFollowsAWorkflowToItsSavedQuery() {
+    Workflow wf = new Workflow();
+    wf.id = UUID.randomUUID().toString();
+    wf.savedQueryId = savedQueryId;
+    stores().workflows().put(wf.id, wf);
+
+    ModelRegistration m = register(null);
+    m.scoringTarget = wf.id;
+    m.scoringTargetType = "workflow";
+
+    assertEquals(SCORING_SQL, stores().scoringSql(m).sql);
+    assertEquals("alice", stores().scoringSql(m).owner);
+  }
+
+  @Test
+  public void scoringSqlIgnoresAMissingOrDeletedTarget() {
+    ModelRegistration m = register(null);
+    m.scoringTarget = UUID.randomUUID().toString();
+    assertNull(stores().scoringSql(m));
+
+    String deleted = UUID.randomUUID().toString();
+    stores().savedQueries().put(deleted, new SavedQueryResources.SavedQuery(
+        deleted, "gone", null, "SELECT 1", null, "alice", 1L, 1L, null, false, 99L));
+    m.scoringTarget = deleted;
+    assertNull("a trashed saved query is not a scoring target", stores().scoringSql(m));
+
+    m.scoringTargetType = "workflow";
+    m.scoringTarget = UUID.randomUUID().toString();
+    assertNull(stores().scoringSql(m));
+  }
+
   // ---------------------------------------------------------------- fakes
 
   private static final class FakeQueries implements DriftMonitor.QueryRunner {
-    private final Map<String, List<Map<String, Object>>> results = new HashMap<>();
-    private final List<String> users = new ArrayList<>();
+    private final Map<String, List<Map<String, Object>>> results =
+        Collections.synchronizedMap(new HashMap<>());
+    private final List<String> users = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> sqls = Collections.synchronizedList(new ArrayList<>());
+    /** When set, the next call in parks here; {@link #holdHit} says it got that far. */
+    private volatile CountDownLatch holdOn;
+    private volatile CountDownLatch holdHit;
+
+    /** True once at least {@code calls} queries have been run, or false on timeout. */
+    boolean awaitCalls(int calls, long timeoutMillis) throws InterruptedException {
+      long deadline = System.currentTimeMillis() + timeoutMillis;
+      while (System.currentTimeMillis() < deadline) {
+        if (users.size() >= calls) {
+          return true;
+        }
+        Thread.sleep(25);
+      }
+      return users.size() >= calls;
+    }
 
     @Override
-    public List<Map<String, Object>> run(String sql, String userName) {
+    public List<Map<String, Object>> run(String sql, String userName) throws Exception {
+      CountDownLatch hold = holdOn;
+      if (hold != null) {
+        holdOn = null;
+        users.add(userName);
+        sqls.add(sql);
+        holdHit.countDown();
+        hold.await();
+        return results.get(sql);
+      }
       users.add(userName);
+      sqls.add(sql);
       List<Map<String, Object>> rows = results.get(sql);
       if (rows == null) {
         throw new IllegalStateException("No stubbed result for: " + sql);
@@ -391,9 +652,17 @@ public class TestDriftMonitor extends ClusterTest {
 
   private static final class FakeMailer implements DriftMonitor.Mailer {
     private final List<Mail> sent = new ArrayList<>();
+    private int attempts;
+    /** How many of the next sends throw, standing in for unconfigured SMTP. */
+    private int failures;
 
     @Override
     public void send(List<String> to, String subject, String body) {
+      attempts++;
+      if (failures > 0) {
+        failures--;
+        throw new IllegalStateException("SMTP is not configured");
+      }
       sent.add(new Mail(to, subject, body));
     }
   }

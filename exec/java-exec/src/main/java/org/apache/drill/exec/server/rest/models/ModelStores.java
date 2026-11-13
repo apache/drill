@@ -104,12 +104,28 @@ public class ModelStores {
     return store(WORKFLOWS, Workflow.class);
   }
 
+
   /**
-   * The SQL a registration's scoring target reads, or null when the target does not
+   * A scoring target resolved to the SQL it reads and the user who wrote it. The owner
+   * travels with the SQL because whoever can edit a saved query must not be able to
+   * have it executed with another user's access.
+   */
+  public static final class ScoringQuery {
+    public final String sql;
+    public final String owner;
+
+    ScoringQuery(String sql, String owner) {
+      this.sql = sql;
+      this.owner = owner;
+    }
+  }
+
+  /**
+   * The query a registration's scoring target reads, or null when the target does not
    * resolve: no target, a deleted saved query, a workflow that is gone or one that
    * points at a saved query that is.
    */
-  public String scoringSql(ModelRegistration registration) {
+  public ScoringQuery scoringSql(ModelRegistration registration) {
     if (registration == null || registration.scoringTarget == null
         || registration.scoringTarget.trim().isEmpty()) {
       return null;
@@ -126,7 +142,7 @@ public class ModelStores {
     if (query == null || query.getDeletedAt() > 0) {
       return null;
     }
-    return query.getSql();
+    return new ScoringQuery(query.getSql(), query.getOwner());
   }
 
   /** Every registration belonging to a project. */

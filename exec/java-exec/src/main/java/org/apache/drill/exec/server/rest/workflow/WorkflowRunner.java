@@ -45,6 +45,8 @@ import org.apache.drill.exec.server.rest.ai.LlmProviderRegistry;
 import org.apache.drill.exec.server.rest.ai.ToolDefinition;
 import org.apache.drill.exec.server.rest.ai.UsageObserver;
 import org.apache.drill.exec.server.rest.auth.DrillUserPrincipal;
+import org.apache.drill.exec.server.rest.models.DriftMonitor;
+import org.apache.drill.exec.server.rest.models.ModelStores;
 import org.apache.drill.exec.store.sys.PersistentStoreProvider;
 import org.apache.drill.exec.work.WorkManager;
 import org.slf4j.Logger;
@@ -173,8 +175,24 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
           logger.warn("Workflow {} failed to process", wf.id, e);
         }
       }
+      checkDueModels(now);
     } catch (Exception e) {
       logger.error("Workflow tick failed", e);
+    }
+  }
+
+  /**
+   * Drift-checks the registered models that have aged out of their interval, so a
+   * registered model monitors itself without anyone setting up a schedule. It rides this
+   * tick rather than owning a thread of its own; the sweep itself is cheap and only the
+   * models actually due run a query. Never throws: workflows still run if it fails.
+   */
+  void checkDueModels(Instant now) {
+    try {
+      DriftMonitor.forServer(new ModelStores(provider, workManager))
+          .checkDue(now.toEpochMilli());
+    } catch (Exception e) {
+      logger.warn("Scheduled model drift sweep failed", e);
     }
   }
 

@@ -95,9 +95,13 @@ public class DriftSeries {
     @JsonProperty
     public long at;
 
-    /** The PSI measured, or 0 when nothing was measured. */
+    /**
+     * The PSI measured, or null when nothing was: a learned baseline, a re-baseline
+     * marker, an empty result, or a schema change that left no comparable feature. A
+     * zero here would plot as perfect stability at the moment monitoring broke.
+     */
     @JsonProperty
-    public double psi;
+    public Double psi;
 
     /** A {@link ModelRegistration.HealthState} constant, or {@link #REBASELINED}. */
     @JsonProperty
@@ -113,7 +117,7 @@ public class DriftSeries {
     @JsonCreator
     public Point(
         @JsonProperty("at") long at,
-        @JsonProperty("psi") double psi,
+        @JsonProperty("psi") Double psi,
         @JsonProperty("state") String state,
         @JsonProperty("detail") String detail) {
       this.at = at;

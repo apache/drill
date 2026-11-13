@@ -22,6 +22,9 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * A PMML model registered against a project, together with what Drill knows about
  * its input distribution. The registration names the model file and, optionally, the
@@ -88,9 +91,23 @@ public class ModelRegistration {
   @JsonProperty
   public String healthState;
 
-  /** The last computed population stability index, or null before the first check. */
+  /**
+   * The last computed population stability index: the largest of
+   * {@link #driftByFeature}, since one input that moved is enough to invalidate a model
+   * and an average over a wide result set would bury it. Null before the first check, and
+   * null when a check could score no feature at all.
+   */
   @JsonProperty
   public Double driftPsi;
+
+  /**
+   * The latest check's PSI per input feature, or null when nothing was scored. "Which
+   * feature moved" is the first thing anyone asks and {@link #driftPsi} cannot answer it.
+   * Only the latest check's map is kept: the drift series carries the aggregate over
+   * time, and a map per series point would not fit the store's value limit.
+   */
+  @JsonProperty
+  public Map<String, Double> driftByFeature;
 
   @JsonProperty
   public Long lastCheckedAt;
@@ -102,6 +119,16 @@ public class ModelRegistration {
   /** PSI above which the model reports {@code drifting}. */
   @JsonProperty
   public Double thresholdDrifting;
+
+  /**
+   * The state the last drift alert was successfully sent for, which is what decides
+   * whether the next crossing into {@code drifting} mails. It is deliberately not
+   * {@link #healthState}: SMTP that is not configured, or a {@code registeredBy} that is
+   * a Drill username rather than an address, makes the send throw, and deciding from the
+   * health state would latch the alert off and lose it permanently.
+   */
+  @JsonProperty
+  public String alertedState;
 
   @JsonProperty
   public Baseline baseline;
@@ -122,9 +149,11 @@ public class ModelRegistration {
       @JsonProperty("registeredAt") long registeredAt,
       @JsonProperty("healthState") String healthState,
       @JsonProperty("driftPsi") Double driftPsi,
+      @JsonProperty("driftByFeature") Map<String, Double> driftByFeature,
       @JsonProperty("lastCheckedAt") Long lastCheckedAt,
       @JsonProperty("thresholdDegraded") Double thresholdDegraded,
       @JsonProperty("thresholdDrifting") Double thresholdDrifting,
+      @JsonProperty("alertedState") String alertedState,
       @JsonProperty("baseline") Baseline baseline) {
     this.id = id;
     this.projectId = projectId;
@@ -137,16 +166,19 @@ public class ModelRegistration {
     this.registeredAt = registeredAt;
     this.healthState = healthState;
     this.driftPsi = driftPsi;
+    this.driftByFeature = driftByFeature;
     this.lastCheckedAt = lastCheckedAt;
     this.thresholdDegraded = thresholdDegraded;
     this.thresholdDrifting = thresholdDrifting;
+    this.alertedState = alertedState;
     this.baseline = baseline;
   }
 
   /** A field-for-field copy, so a read-time view never mutates the stored record. */
   public ModelRegistration copy() {
     return new ModelRegistration(id, projectId, name, modelPath, trainingQuery, scoringTarget,
-        scoringTargetType, registeredBy, registeredAt, healthState, driftPsi, lastCheckedAt,
-        thresholdDegraded, thresholdDrifting, baseline);
+        scoringTargetType, registeredBy, registeredAt, healthState, driftPsi,
+        driftByFeature == null ? null : new LinkedHashMap<>(driftByFeature),
+        lastCheckedAt, thresholdDegraded, thresholdDrifting, alertedState, baseline);
   }
 }
