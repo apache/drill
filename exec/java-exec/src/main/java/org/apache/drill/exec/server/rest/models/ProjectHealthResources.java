@@ -141,6 +141,9 @@ public class ProjectHealthResources {
     Map<String, Integer> failingWorkflows = new HashMap<>();
 
     for (ModelRegistration m : models) {
+      // Models use bare canRead with no admin bypass, as ModelResources.checkProject does:
+      // an admin who cannot read a project sees its workflows but not its models, so the
+      // badge never counts something whose link would answer 403.
       Project p = m == null ? null : visible.get(m.projectId);
       if (p == null || !ProjectResources.canRead(p, user)) {
         continue;
@@ -155,8 +158,9 @@ public class ProjectHealthResources {
     }
 
     for (Workflow wf : workflows) {
+      // "visible" already holds only projects this user passed canView for.
       Project p = wf == null ? null : visible.get(wf.projectId);
-      if (p == null || !failing(wf) || !WorkflowPermissions.canView(p, user, admin)) {
+      if (p == null || !failing(wf)) {
         continue;
       }
       add(byProject.get(wf.projectId), ALERT, new Item("workflow", wf.id, wf.name,
@@ -180,12 +184,17 @@ public class ProjectHealthResources {
     if (ModelRegistration.HealthState.DRIFTING.equals(state)) {
       return ALERT;
     }
+    if (ModelRegistration.HealthState.STABLE.equals(state)
+        || ModelRegistration.HealthState.NOT_MONITORED.equals(state)) {
+      return null;
+    }
     if (ModelRegistration.HealthState.DEGRADED.equals(state)
         || ModelRegistration.HealthState.LEARNED_BASELINE.equals(state)
         || ModelRegistration.HealthState.SCHEMA_CHANGED.equals(state)
         || ModelRegistration.HealthState.FILE_MISSING.equals(state)) {
       return WARN;
     }
+    // Unrecognised states contribute nothing; they must never raise an alert.
     return null;
   }
 

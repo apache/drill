@@ -32,10 +32,15 @@ import org.apache.drill.test.ClusterTest;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /** The per-user project health signal behind the Projects page badge. */
@@ -115,6 +120,7 @@ public class TestProjectHealth extends ClusterTest {
     JsonNode h = health(p);
     assertEquals("ok", h.get("level").asText());
     assertEquals(0, h.get("items").size());
+    assertEquals("", h.get("summary").asText());
   }
 
   @Test
@@ -170,6 +176,12 @@ public class TestProjectHealth extends ClusterTest {
     String q = seedProject(ME);
     seedWorkflow(q, "success", 0);
     assertEquals("ok", health(q).get("level").asText());
+    String r = seedProject(ME);
+    String paused = seedWorkflow(r, "success", 0);
+    Workflow pw = stores.workflows().get(paused);
+    pw.status = "paused";
+    stores.workflows().put(paused, pw);
+    assertEquals("ok", health(r).get("level").asText());
   }
 
   @Test
@@ -200,22 +212,20 @@ public class TestProjectHealth extends ClusterTest {
 
     ModelStores stores = new ModelStores(cluster.drillbit().getContext().getStoreProvider(),
         cluster.drillbit().getManager());
-    java.util.List<ProjectResources.Project> projects = new java.util.ArrayList<>();
+    List<ProjectResources.Project> projects = new ArrayList<>();
     for (String id : new String[] {mine, theirs}) {
       projects.add(ProjectResources.openStore(cluster.drillbit().getContext().getStoreProvider(),
           cluster.drillbit().getManager()).get(id));
     }
-    java.util.List<ModelRegistration> models = new java.util.ArrayList<>();
+    List<ModelRegistration> models = new ArrayList<>();
     stores.models().getAll().forEachRemaining(e -> models.add(e.getValue()));
-    java.util.List<Workflow> workflows = new java.util.ArrayList<>();
+    List<Workflow> workflows = new ArrayList<>();
     stores.workflows().getAll().forEachRemaining(e -> workflows.add(e.getValue()));
 
-    java.util.List<ProjectHealthResources.ProjectHealth> result =
+    List<ProjectHealthResources.ProjectHealth> result =
         ProjectHealthResources.build("viewer", false, projects, models, workflows);
     assertEquals(1, result.size());
-    for (ProjectHealthResources.ProjectHealth h : result) {
-      assertTrue(!theirs.equals(h.projectId));
-    }
+    assertNotEquals(theirs, result.get(0).projectId);
     assertEquals(mine, result.get(0).projectId);
     assertEquals(1, result.get(0).items.size());
     assertEquals("1 workflow failing", result.get(0).summary);
@@ -234,10 +244,10 @@ public class TestProjectHealth extends ClusterTest {
     degraded.id = "b";
     degraded.projectId = "p";
     degraded.healthState = ModelRegistration.HealthState.DEGRADED;
-    for (java.util.List<ModelRegistration> order : java.util.Arrays.asList(
-        java.util.Arrays.asList(drifting, degraded), java.util.Arrays.asList(degraded, drifting))) {
+    for (List<ModelRegistration> order : Arrays.asList(
+        Arrays.asList(drifting, degraded), Arrays.asList(degraded, drifting))) {
       ProjectHealthResources.ProjectHealth h = ProjectHealthResources.build("viewer", false,
-          java.util.Collections.singletonList(p), order, java.util.Collections.emptyList()).get(0);
+          Collections.singletonList(p), order, Collections.emptyList()).get(0);
       assertEquals("alert", h.level);
       assertEquals("1 model drifting, 1 model needs attention", h.summary);
     }
