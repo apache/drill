@@ -158,7 +158,12 @@ The certificate is presented on **both** the token call and the endpoint call.
 For testing with self-signed certificates:
 
 1. Uncheck **Verify SSL Certificates** (⚠️ WARNING: insecure, development only)
-2. Log output will show: "SSL certificate verification is disabled"
+2. Log output will show: "SSL certificate verification is disabled for the AI endpoint"
+
+With verification off, Drill accepts **any** server certificate chain and any hostname, so a
+self-signed or internal-CA endpoint connects without a truststore. Any configured truststore is
+ignored (a warning is logged); a client certificate (keystore or PEM) is still presented. Prefer
+pointing **Truststore Path** at your CA bundle and leaving verification on.
 
 ### Authentication
 
@@ -437,6 +442,21 @@ failures — the **full exception cause chain** (e.g. an `SSLHandshakeException`
 `PKIX path building failed`, the real signal for a missing CA). The same detail is written to the
 Drillbit log. `Test Connection` exercises the real request path, so for the OAuth2 Gateway
 provider it tells you which leg broke — token fetch vs. mTLS vs. the endpoint call.
+
+**See exactly what was sent.** The test result also has a **What was sent** panel listing each
+request (token call, probe) with headers, body, proxy, TLS details and the response, with keys
+shown only as fingerprints. To capture real chats too, turn on Prospector Settings → **Debug** →
+**Capture AI requests** and open **Recent AI requests** — see
+[Debugging AI requests](../PROSPECTOR.md#debugging-ai-requests).
+
+### Test Connection passes but chats fail (e.g. 401)
+
+The probe and a chat share URL, auth and client settings, and the probe now streams like a chat.
+Check the error wording: `Drill rejected the chat request` is Drill's own endpoint refusing the
+browser (session/CSRF); `The AI provider returned HTTP 401` is upstream. For the latter, compare
+the captured test request with a captured chat request — differences in body (tools, larger
+`max_tokens`), redirects (an extra hop drops `Authorization`), or the token fingerprint point at
+the cause.
 
 **Solutions:**
 1. Verify API endpoint URL is correct and accessible

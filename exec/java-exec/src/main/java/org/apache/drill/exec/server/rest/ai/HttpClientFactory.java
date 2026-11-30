@@ -42,10 +42,13 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -113,7 +116,55 @@ public class HttpClientFactory {
       builder.addInterceptor(new SensitiveHeaderRedactor());
     }
 
+    // 6. Prospector debug mode: capture the full exchange for the admin debug view. Added
+    // last so it sees the custom headers the interceptors above attach.
+    if (config.isDebugMode()) {
+      AiHttpTraceInterceptor trace =
+          new AiHttpTraceInterceptor(new SecretMasker(config), describeSettings(config));
+      builder.addInterceptor(trace);
+      builder.addNetworkInterceptor(trace.network());
+    }
+
     return builder.build();
+  }
+
+  /**
+   * The effective connection settings, as shown alongside each captured exchange. Spells out
+   * the defaults too (e.g. that JVM proxy properties are ignored) since those are what surprise.
+   */
+  static Map<String, String> describeSettings(LlmConfig config) {
+    Map<String, String> s = new LinkedHashMap<>();
+    s.put("provider", String.valueOf(config.getProvider()));
+    s.put("model", String.valueOf(config.getModel()));
+    s.put("proxy", isSet(config.getProxyUrl())
+        ? config.getProxyUrl() + (isSet(config.getProxyUsername())
+            ? " (user " + config.getProxyUsername() + ")" : "")
+        : "none - direct connection (JVM https.proxyHost / HTTPS_PROXY are ignored)");
+    boolean verifyOff = Boolean.FALSE.equals(config.getVerifySSL());
+    s.put("verifySSL", verifyOff
+        ? "false - any server certificate and hostname accepted (INSECURE)" : "true");
+    if (verifyOff) {
+      s.put("truststore", "not used (verification off)");
+    } else {
+      s.put("truststore", isSet(config.getTruststorePath())
+          ? config.getTruststorePath() : "JVM default (" + System.getProperty("java.home") + ")");
+    }
+    if (isSet(config.getKeystorePath())) {
+      s.put("clientCertificate", "keystore " + config.getKeystorePath());
+    } else if (isSet(config.getClientCertPath())) {
+      s.put("clientCertificate", "PEM " + config.getClientCertPath());
+    } else {
+      s.put("clientCertificate", "none");
+    }
+    s.put("timeouts", "connect " + orDefault(config.getConnectTimeoutSeconds(), DEFAULT_CONNECT_TIMEOUT)
+        + "s, read " + orDefault(config.getReadTimeoutSeconds(), DEFAULT_READ_TIMEOUT)
+        + "s, write " + orDefault(config.getWriteTimeoutSeconds(), DEFAULT_WRITE_TIMEOUT) + "s");
+    s.put("javaVersion", System.getProperty("java.version"));
+    return s;
+  }
+
+  private static int orDefault(Integer value, int fallback) {
+    return value != null ? value : fallback;
   }
 
   /** A config path is "set" only if non-null and not blank once trimmed. */
@@ -157,37 +208,60 @@ public class HttpClientFactory {
     boolean hasKeystore = isSet(config.getKeystorePath());
     boolean hasTruststore = isSet(config.getTruststorePath());
     boolean hasPemCert = isSet(config.getClientCertPath());
+    boolean verifyOff = Boolean.FALSE.equals(config.getVerifySSL());
 
-    if (hasKeystore || hasTruststore || hasPemCert) {
-      SSLContext sslContext = SSLContext.getInstance("TLS");
+    if (!(hasKeystore || hasTruststore || hasPemCert || verifyOff)) {
+      return; // OkHttp defaults: JVM truststore, full verification.
+    }
 
-      KeyManager[] keyManagers = null;
-      if (hasKeystore) {
-        keyManagers = loadKeyManagers(config);
-      } else if (hasPemCert) {
-        keyManagers = loadKeyManagersFromPem(config);
-      }
+    // The client certificate (mTLS) is independent of server verification: present it
+    // whether or not the server's certificate is checked.
+    KeyManager[] keyManagers = null;
+    if (hasKeystore) {
+      keyManagers = loadKeyManagers(config);
+    } else if (hasPemCert) {
+      keyManagers = loadKeyManagersFromPem(config);
+    }
 
-      TrustManager[] trustManagers = null;
+    X509TrustManager trustManager;
+    if (verifyOff) {
+      // INSECURE: accept any server certificate chain and any hostname. Turning off only the
+      // hostname check (as this used to) still failed self-signed / internal-CA endpoints with
+      // "PKIX path building failed", so the switch did not do what it says.
+      logger.warn("SSL certificate verification is disabled for the AI endpoint: any server "
+          + "certificate is accepted. Use only for testing/development.");
       if (hasTruststore) {
-        trustManagers = loadTrustManagers(config);
+        logger.warn("Truststore {} is ignored because SSL verification is disabled.",
+            config.getTruststorePath());
       }
-
-      sslContext.init(keyManagers, trustManagers, new SecureRandom());
-
-      X509TrustManager trustManager = trustManagers != null
-          ? (X509TrustManager) trustManagers[0]
-          : getDefaultTrustManager();
-
-      builder.sslSocketFactory(sslContext.getSocketFactory(), trustManager);
-    }
-
-    // Disable SSL verification if explicitly set to false (INSECURE - log warning)
-    if (Boolean.FALSE.equals(config.getVerifySSL())) {
-      logger.warn("SSL certificate verification is disabled! Use only for testing/development.");
+      trustManager = TRUST_ALL;
       builder.hostnameVerifier((hostname, session) -> true);
+    } else if (hasTruststore) {
+      trustManager = (X509TrustManager) loadTrustManagers(config)[0];
+    } else {
+      trustManager = getDefaultTrustManager();
     }
+
+    SSLContext sslContext = SSLContext.getInstance("TLS");
+    sslContext.init(keyManagers, new TrustManager[] {trustManager}, new SecureRandom());
+    builder.sslSocketFactory(sslContext.getSocketFactory(), trustManager);
   }
+
+  /** Trusts every certificate chain. Used only when the admin turns SSL verification off. */
+  private static final X509TrustManager TRUST_ALL = new X509TrustManager() {
+    @Override
+    public void checkClientTrusted(X509Certificate[] chain, String authType) {
+    }
+
+    @Override
+    public void checkServerTrusted(X509Certificate[] chain, String authType) {
+    }
+
+    @Override
+    public X509Certificate[] getAcceptedIssuers() {
+      return new X509Certificate[0];
+    }
+  };
 
   /**
    * Load key managers from keystore for mTLS (mutual TLS / client certificate) support.

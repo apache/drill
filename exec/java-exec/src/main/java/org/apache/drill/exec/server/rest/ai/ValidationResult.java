@@ -20,6 +20,8 @@ package org.apache.drill.exec.server.rest.ai;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import java.util.List;
+
 /**
  * Result of validating an LLM configuration.
  */
@@ -36,6 +38,12 @@ public class ValidationResult {
   @JsonInclude(JsonInclude.Include.NON_NULL)
   @JsonProperty
   private String details;
+
+  // The HTTP exchanges the test made (token call, probe), secrets masked. Set by the
+  // config-test endpoint so the admin can see exactly what was sent and received.
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  @JsonProperty
+  private List<AiHttpExchange> exchanges;
 
   public ValidationResult() {
   }
@@ -72,5 +80,14 @@ public class ValidationResult {
 
   public String getDetails() {
     return details;
+  }
+
+  public List<AiHttpExchange> getExchanges() {
+    return exchanges;
+  }
+
+  public ValidationResult withExchanges(List<AiHttpExchange> exchanges) {
+    this.exchanges = exchanges;
+    return this;
   }
 }

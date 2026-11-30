@@ -26,6 +26,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.apache.drill.exec.exception.StoreException;
 import org.apache.drill.exec.server.rest.ai.AiEvent;
 import org.apache.drill.exec.server.rest.ai.AiEventLogger;
+import org.apache.drill.exec.server.rest.ai.AiHttpTraceLog;
 import org.apache.drill.exec.server.rest.ai.AiPricing;
 import org.apache.drill.exec.server.rest.ai.ChatMessage;
 import org.apache.drill.exec.server.rest.ai.LlmCallResult;
@@ -439,7 +440,9 @@ public class ProspectorResources {
         Exception failure = null;
         UsageObserver observer = (in, outTokens) -> emitUsageEvent(out, pricing, in, outTokens);
         try {
-          callResult = provider.streamChatCompletion(snapshot, fullMessages, tools, out, observer);
+          try (AiHttpTraceLog.Scope trace = AiHttpTraceLog.open("chat")) {
+            callResult = provider.streamChatCompletion(snapshot, fullMessages, tools, out, observer);
+          }
         } catch (Exception e) {
           failure = e;
           logger.error("Error during AI chat streaming", e);

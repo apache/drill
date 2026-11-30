@@ -171,6 +171,9 @@ export interface AiConfig {
   usecaseId?: string;
   clientCertPath?: string;
   gatewayHeaders?: Record<string, string>;
+
+  /** Capture outbound AI HTTP exchanges for the debug view. */
+  debugMode?: boolean;
 }
 
 export interface AiConfigUpdate {
@@ -218,6 +221,8 @@ export interface AiConfigUpdate {
   usecaseId?: string;
   clientCertPath?: string;
   gatewayHeaders?: Record<string, string>;
+
+  debugMode?: boolean;
 }
 
 export interface AiProvider {
@@ -230,6 +235,48 @@ export interface ValidationResult {
   message: string;
   /** Diagnostic detail for failures (URL, HTTP status, response body, exception chain). */
   details?: string;
+  /** The HTTP exchanges the test made (token call, probe), secrets masked. */
+  exchanges?: AiHttpExchange[];
+}
+
+export interface AiHttpHeader {
+  name: string;
+  value: string;
+}
+
+/** One network-level attempt; more than one per exchange means a redirect or retry. */
+export interface AiHttpHop {
+  url: string;
+  headers: AiHttpHeader[];
+  proxy?: string;
+  remoteAddress?: string;
+  protocol?: string;
+  tlsVersion?: string;
+  cipherSuite?: string;
+  peerCertificates?: string[];
+  status?: number;
+}
+
+/** A captured AI provider HTTP exchange (Prospector debug mode). Secrets are masked server-side. */
+export interface AiHttpExchange {
+  id: number;
+  timestamp: number;
+  label: string;
+  durationMs: number;
+  method: string;
+  url: string;
+  requestHeaders: AiHttpHeader[];
+  requestBody?: string;
+  requestBodyBytes?: number;
+  requestBodyTruncated: boolean;
+  hops: AiHttpHop[];
+  status?: number;
+  statusMessage?: string;
+  responseHeaders?: AiHttpHeader[];
+  responseBody?: string;
+  responseBodyTruncated: boolean;
+  error?: string;
+  clientSettings: Record<string, string>;
 }
 
 // SSE event types

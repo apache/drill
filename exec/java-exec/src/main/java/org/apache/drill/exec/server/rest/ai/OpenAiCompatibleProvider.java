@@ -89,7 +89,7 @@ public class OpenAiCompatibleProvider implements LlmProvider {
         if (body != null) {
           errorBody = body.string();
         }
-        String errorMsg = "LLM API error " + response.code() + ": " + errorBody;
+        String errorMsg = LlmProvider.upstreamError(url, response.code(), errorBody, config);
         logger.error(errorMsg);
         writeSseEvent(out, "error", "{\"message\":" + MAPPER.writeValueAsString(errorMsg) + "}");
         return result;
@@ -133,9 +133,14 @@ public class OpenAiCompatibleProvider implements LlmProvider {
   protected ValidationResult probe(LlmConfig config) {
     String url = chatUrl(config);
 
+    // Mirror the real chat request's shape (streaming + stream_options), not just its auth:
+    // some gateways apply a different policy to streaming calls, and a probe that differs
+    // from chat can pass while every conversation fails.
     ObjectNode probeBody = MAPPER.createObjectNode();
     probeBody.put("model", config.getModel());
     probeBody.put("max_tokens", 1);
+    probeBody.put("stream", true);
+    probeBody.putObject("stream_options").put("include_usage", true);
     ArrayNode probeMessages = probeBody.putArray("messages");
     ObjectNode probeMsg = probeMessages.addObject();
     probeMsg.put("role", "user");

@@ -31,9 +31,18 @@ import {
   Collapse,
   Space,
   Divider,
+  Typography,
 } from 'antd';
-import { getAiConfig, updateAiConfig, testAiConfig, getAiProviders } from '../../api/ai';
-import type { AiConfig, AiProvider } from '../../types/ai';
+import {
+  getAiConfig,
+  updateAiConfig,
+  testAiConfig,
+  getAiProviders,
+  getAiDebugRequests,
+  clearAiDebugRequests,
+} from '../../api/ai';
+import type { AiConfig, AiHttpExchange, AiProvider, ValidationResult } from '../../types/ai';
+import AiExchangeList from './AiExchangeList';
 
 const { TextArea } = Input;
 
@@ -73,7 +82,29 @@ export function ProspectorSettingsBody({ onSaved, showCancel, onCancel }: BodyPr
   const [testing, setTesting] = useState(false);
   const [providers, setProviders] = useState<AiProvider[]>([]);
   const [config, setConfig] = useState<AiConfig | null>(null);
-  const [testResult, setTestResult] = useState<{ success: boolean; message: string; details?: string } | null>(null);
+  const [testResult, setTestResult] = useState<ValidationResult | null>(null);
+  const [debugRequests, setDebugRequests] = useState<AiHttpExchange[]>([]);
+  const [debugLoading, setDebugLoading] = useState(false);
+
+  const loadDebugRequests = useCallback(async () => {
+    setDebugLoading(true);
+    try {
+      setDebugRequests(await getAiDebugRequests());
+    } catch {
+      message.error('Failed to load captured AI requests');
+    } finally {
+      setDebugLoading(false);
+    }
+  }, []);
+
+  const clearDebugRequests = useCallback(async () => {
+    try {
+      await clearAiDebugRequests();
+      setDebugRequests([]);
+    } catch {
+      message.error('Failed to clear captured AI requests');
+    }
+  }, []);
 
   const loadConfig = useCallback(async () => {
     try {
@@ -124,6 +155,8 @@ export function ProspectorSettingsBody({ onSaved, showCancel, onCancel }: BodyPr
         usecaseId: cfg.usecaseId || '',
         clientCertPath: cfg.clientCertPath || '',
         gatewayHeaders: cfg.gatewayHeaders ? JSON.stringify(cfg.gatewayHeaders, null, 2) : '',
+
+        debugMode: cfg.debugMode ?? false,
       });
     } catch {
       message.error('Failed to load AI configuration. Admin access required.');
@@ -229,6 +262,8 @@ export function ProspectorSettingsBody({ onSaved, showCancel, onCancel }: BodyPr
         usecaseId: values.usecaseId || undefined,
         clientCertPath: values.clientCertPath ?? '',
         gatewayHeaders,
+
+        debugMode: values.debugMode ?? false,
       });
       message.success('AI configuration saved');
       onSaved?.();
@@ -328,28 +363,43 @@ export function ProspectorSettingsBody({ onSaved, showCancel, onCancel }: BodyPr
           type={testResult.success ? 'success' : 'error'}
           message={testResult.message}
           description={
-            !testResult.success && testResult.details ? (
+            (!testResult.success && testResult.details) || testResult.exchanges?.length ? (
               <Collapse
                 ghost
                 size="small"
                 items={[
-                  {
-                    key: 'details',
-                    label: 'Details',
-                    children: (
-                      <pre
-                        style={{
-                          whiteSpace: 'pre-wrap',
-                          wordBreak: 'break-word',
-                          margin: 0,
-                          fontSize: 12,
-                          fontFamily: 'monospace',
-                        }}
-                      >
-                        {testResult.details}
-                      </pre>
-                    ),
-                  },
+                  ...(!testResult.success && testResult.details
+                    ? [
+                        {
+                          key: 'details',
+                          label: 'Details',
+                          children: (
+                            <pre
+                              style={{
+                                whiteSpace: 'pre-wrap',
+                                wordBreak: 'break-word',
+                                margin: 0,
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                              }}
+                            >
+                              {testResult.details}
+                            </pre>
+                          ),
+                        },
+                      ]
+                    : []),
+                  ...(testResult.exchanges?.length
+                    ? [
+                        {
+                          key: 'exchanges',
+                          label: `What was sent (${testResult.exchanges.length} request${
+                            testResult.exchanges.length === 1 ? '' : 's'
+                          })`,
+                          children: <AiExchangeList exchanges={testResult.exchanges} />,
+                        },
+                      ]
+                    : []),
                 ]}
               />
             ) : undefined
@@ -701,6 +751,46 @@ export function ProspectorSettingsBody({ onSaved, showCancel, onCancel }: BodyPr
             ]}
           />
         )}
+        {/* Debug Section */}
+        <Collapse
+          ghost
+          onChange={(keys) => {
+            if ((Array.isArray(keys) ? keys : [keys]).includes('debug')) {
+              loadDebugRequests();
+            }
+          }}
+          items={[
+            {
+              key: 'debug',
+              label: 'Debug',
+              children: (
+                <>
+                  <Form.Item
+                    name="debugMode"
+                    label="Capture AI requests"
+                    valuePropName="checked"
+                    help="Records every request Drill sends to the AI provider (chat, workflows, token calls) so you can see exactly what was sent and what came back. Keys and tokens are masked; request bodies include prompts and any query data sent to the AI. Kept in memory on this Drillbit only (last 25). Test Connection always shows its own requests."
+                  >
+                    <Switch />
+                  </Form.Item>
+                  <Space style={{ marginBottom: 8 }}>
+                    <Typography.Text strong>Recent AI requests</Typography.Text>
+                    <Button size="small" onClick={loadDebugRequests} loading={debugLoading}>
+                      Refresh
+                    </Button>
+                    <Button size="small" onClick={clearDebugRequests} disabled={debugRequests.length === 0}>
+                      Clear
+                    </Button>
+                  </Space>
+                  <AiExchangeList
+                    exchanges={debugRequests}
+                    emptyText="No requests captured yet. Turn on capture, save, then send a Prospector message."
+                  />
+                </>
+              ),
+            },
+          ]}
+        />
       </Form>
 
       <div className="settings-body-actions">
@@ -719,7 +809,7 @@ interface ProspectorSettingsModalProps {
 
 export default function ProspectorSettingsModal({ open, onClose }: ProspectorSettingsModalProps) {
   return (
-    <Modal title="Prospector Settings" open={open} onCancel={onClose} width={560} footer={null} destroyOnClose>
+    <Modal title="Prospector Settings" open={open} onCancel={onClose} width={720} footer={null} destroyOnClose>
       <ProspectorSettingsBody onSaved={onClose} showCancel onCancel={onClose} />
     </Modal>
   );

@@ -61,7 +61,10 @@ For OAuth2 Gateway and Enterprise setup (proxy, mTLS/PEM, custom headers, token 
 
 ### 5. Test Connection
 
-Click "Test Connection" to validate your configuration before saving.
+Click "Test Connection" to validate your configuration before saving. The probe sends the same
+shape of request as a real chat (streaming, with `stream_options`), so a gateway that treats
+streaming calls differently fails here too. The result always includes a **What was sent** panel
+with the masked request and response — see [Debugging AI requests](#debugging-ai-requests).
 
 ## Usage
 
@@ -346,8 +349,10 @@ data: {"message":"API key invalid"}
 ```
 GET    /api/v1/ai/config           - Get config (API key redacted)
 PUT    /api/v1/ai/config           - Update config (partial updates supported)
-POST   /api/v1/ai/config/test      - Test configuration
+POST   /api/v1/ai/config/test      - Test configuration (result includes the captured exchanges)
 GET    /api/v1/ai/config/providers  - List available providers
+GET    /api/v1/ai/config/debug/requests - Recent captured AI HTTP exchanges (debug mode)
+DELETE /api/v1/ai/config/debug/requests - Clear them
 ```
 
 ## File Structure
@@ -368,6 +373,10 @@ exec/java-exec/src/main/java/org/apache/drill/exec/server/rest/
     EnterpriseProvider.java      - Custom request/response templates
     OAuth2GatewayProvider.java   - OAuth2 client-credentials + mTLS gateway
     HttpClientFactory.java       - Proxy, SSL/TLS, PEM mTLS, custom headers
+    AiHttpTraceInterceptor.java  - Debug-mode capture of each exchange (app + network level)
+    AiHttpTraceLog.java          - In-memory ring buffer of captured exchanges; per-thread scopes
+    AiHttpExchange.java          - Captured exchange DTO
+    SecretMasker.java            - Masks keys/tokens (fingerprint) and passwords in captures
     LlmProviderRegistry.java    - Provider registry
   ProspectorResources.java      - Chat SSE endpoint
   AiConfigResources.java        - Admin config endpoint
@@ -408,6 +417,39 @@ webapp/src/
 - Check that the API key is valid
 - For Ollama, verify the server is running and the model is pulled
 - Check Drill server logs for detailed error messages
+- Read which side failed. `Drill rejected the chat request (HTTP …)` means Drill's own
+  `/api/v1/ai/chat` endpoint refused the browser (session, CSRF, permissions) and nothing was
+  sent to the AI. `The AI provider returned HTTP …` means the provider refused it.
+
+### Debugging AI requests
+
+Prospector Settings → **Debug** → **Capture AI requests** (`LlmConfig.debugMode`) installs
+`AiHttpTraceInterceptor` on every AI HTTP client. Each exchange — chat, workflow `ai_summary`,
+the OAuth2 token call, Test Connection — is recorded in `AiHttpTraceLog` and shown under
+**Recent AI requests**:
+
+- the request Drill built: method, URL, headers, JSON body (pretty-printed, capped at 128 KB);
+- per network attempt ("hop"): headers as sent on the wire (including `Host`, `User-Agent`,
+  `Accept-Encoding` added by OkHttp), the proxy used, the resolved remote address, HTTP protocol,
+  TLS version / cipher and the server's certificate chain. Several hops means a redirect — note
+  OkHttp drops `Authorization` on a cross-host redirect, a classic cause of a 401;
+- the response status, headers and body (capped at 64 KB). Successful streamed bodies are not
+  captured, so the user's chat isn't delayed; error bodies always are;
+- for a call that never got a response, the exception cause chain;
+- the effective client settings (proxy, truststore, client cert, verifySSL, timeouts, Java version).
+
+**Masking.** `SecretMasker` shows keys and tokens as a fingerprint — first/last four characters,
+length, and a SHA-256 prefix (`sk-a…wxyz [51 chars, sha256:1a2b3c4d]`) — so you can tell whether
+the credential sent is the one you expect (`printf %s "$KEY" | shasum -a 256 | cut -c1-8`).
+Values under 20 characters, and all passwords, are fully redacted. Basic auth is decoded to show
+the username. Header names containing key/token/secret/auth/etc., JSON fields such as
+`access_token`, and every configured secret wherever it appears are masked.
+
+**Scope.** The log holds the last 25 exchanges, in memory, on the Drillbit that made the call —
+it is not persisted or shared across a cluster. Bodies can contain prompts and query data, so
+the endpoint is admin-only. Turn capture off when you are done. Exchanges are grouped by
+`AiHttpTraceLog.open(label)` scopes (`test`, `chat`, `workflow`); this relies on provider calls
+being synchronous (`Call.execute()`), so keep it that way or pass the scope explicitly.
 
 ### Tool calls fail
 - Ensure the Drill cluster is running and accessible
