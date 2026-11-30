@@ -140,6 +140,11 @@ public class LlmConfig {
   @JsonProperty
   private Map<String, String> gatewayHeaders;
 
+  // When true, every outbound AI HTTP exchange is captured (secrets masked) into the
+  // in-memory AiHttpTraceLog so admins can see exactly what was sent. Null means off.
+  @JsonProperty
+  private Boolean debugMode;
+
   public LlmConfig() {
     this.provider = "openai";
     this.maxTokens = 4096;
@@ -485,5 +490,17 @@ public class LlmConfig {
 
   public void setGatewayHeaders(Map<String, String> gatewayHeaders) {
     this.gatewayHeaders = gatewayHeaders;
+  }
+
+  public boolean isDebugMode() {
+    return Boolean.TRUE.equals(debugMode);
+  }
+
+  public Boolean getDebugMode() {
+    return debugMode;
+  }
+
+  public void setDebugMode(Boolean debugMode) {
+    this.debugMode = debugMode;
   }
 }

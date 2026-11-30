@@ -18,7 +18,7 @@ All developer documentation is under [`docs/dev/`](docs/dev/). Start with [`docs
 | **Notebooks** — Python in the browser (Pyodide) in SQL Lab, DataFrame injection, export back to Drill | [`docs/dev/Notebooks.md`](docs/dev/Notebooks.md) |
 | **Machine learning** — `predict()` over PMML models, training with nyoka, the `ai_summary` workflow action | [`docs/dev/MachineLearning.md`](docs/dev/MachineLearning.md) |
 | **Workflows** — scheduled queries with action pipelines, conditions, run log | [`docs/dev/WORKFLOWS.md`](docs/dev/WORKFLOWS.md) (reference), [`docs/dev/WorkflowsGuide.md`](docs/dev/WorkflowsGuide.md) (user and admin guide) |
-| Prospector AI assistant — backend | [`docs/dev/PROSPECTOR.md`](docs/dev/PROSPECTOR.md) |
+| Prospector AI assistant — backend, debugging AI requests (debug mode) | [`docs/dev/PROSPECTOR.md`](docs/dev/PROSPECTOR.md) |
 | **PCAP protocol decoders** — parsed_protocol / parsed_data / decode_error, writing a decoder | [`docs/dev/PcapProtocolDecoders.md`](docs/dev/PcapProtocolDecoders.md) |
 | Enterprise AI provider configuration — proxy, SSL/TLS, custom headers, static parameters | [`docs/dev/ai/ENTERPRISE_PROVIDERS.md`](docs/dev/ai/ENTERPRISE_PROVIDERS.md) |
 | SQL transpiler (GraalPy + sqlglot) | [`docs/dev/TRANSPILER.md`](docs/dev/TRANSPILER.md) |

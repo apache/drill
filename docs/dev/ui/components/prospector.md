@@ -63,6 +63,13 @@ Textarea + send/stop. No fancy state — delegates everything to props.
 
 Admin configuration: provider (OpenAI, Anthropic, Ollama, ...), endpoint, model, temperature, max tokens, system prompt, max tool rounds. Includes a "Test Connection" button. Saves via `updateAiConfig` from `api/ai.ts`.
 
+The test result banner shows a **What was sent** panel built from `ValidationResult.exchanges`. The
+**Debug** section holds the `debugMode` switch and the **Recent AI requests** list
+(`getAiDebugRequests` / `clearAiDebugRequests`), loaded when the section is expanded. Both render
+with `AiExchangeList`, a collapsible list of captured exchanges (request, wire hops, response, client
+settings, "Copy as JSON"). Secrets arrive already masked from the server. See
+[Debugging AI requests](../../PROSPECTOR.md#debugging-ai-requests).
+
 ## useProspector hook
 
 **File:** `src/hooks/useProspector.ts`

@@ -91,7 +91,7 @@ public class AnthropicProvider implements LlmProvider {
         if (body != null) {
           errorBody = body.string();
         }
-        String errorMsg = "Anthropic API error " + response.code() + ": " + errorBody;
+        String errorMsg = LlmProvider.upstreamError(url, response.code(), errorBody, config);
         logger.error(errorMsg);
         writeSseEvent(out, "error", "{\"message\":" + MAPPER.writeValueAsString(errorMsg) + "}");
         return result;

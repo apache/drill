@@ -36,6 +36,7 @@ import org.apache.drill.exec.server.rest.WebSessionResources;
 import org.apache.drill.exec.server.rest.WebUserConnection;
 import org.apache.drill.exec.server.rest.ai.AiEvent;
 import org.apache.drill.exec.server.rest.ai.AiEventLogger;
+import org.apache.drill.exec.server.rest.ai.AiHttpTraceLog;
 import org.apache.drill.exec.server.rest.ai.ChatMessage;
 import org.apache.drill.exec.server.rest.ai.LlmCallResult;
 import org.apache.drill.exec.server.rest.ai.LlmConfig;
@@ -464,9 +465,11 @@ public class WorkflowRunner implements AutoCloseable, WorkflowServices {
     LlmCallResult result = null;
     Exception failure = null;
     try {
-      result = llm.streamChatCompletion(
-          config, List.of(ChatMessage.user(prompt)), List.<ToolDefinition>of(),
-          new ByteArrayOutputStream(), observer);
+      try (AiHttpTraceLog.Scope trace = AiHttpTraceLog.open("workflow")) {
+        result = llm.streamChatCompletion(
+            config, List.of(ChatMessage.user(prompt)), List.<ToolDefinition>of(),
+            new ByteArrayOutputStream(), observer);
+      }
       String text = result.getResponseText();
       if (text == null) {
         text = "";

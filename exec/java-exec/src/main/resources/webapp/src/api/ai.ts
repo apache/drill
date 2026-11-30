@@ -21,6 +21,7 @@ import type {
   AiConfig,
   AiConfigUpdate,
   AiProvider,
+  AiHttpExchange,
   ValidationResult,
   ChatRequest,
   DeltaEvent,
@@ -62,6 +63,21 @@ export async function updateAiConfig(config: AiConfigUpdate): Promise<AiConfig> 
 export async function testAiConfig(config: AiConfigUpdate): Promise<ValidationResult> {
   const response = await apiClient.post<ValidationResult>(`${AI_CONFIG_BASE}/test`, config);
   return response.data;
+}
+
+/**
+ * Recent AI provider HTTP exchanges captured on this Drillbit (admin only, newest first).
+ */
+export async function getAiDebugRequests(): Promise<AiHttpExchange[]> {
+  const response = await apiClient.get<AiHttpExchange[]>(`${AI_CONFIG_BASE}/debug/requests`);
+  return response.data;
+}
+
+/**
+ * Clear the captured AI HTTP exchanges (admin only).
+ */
+export async function clearAiDebugRequests(): Promise<void> {
+  await apiClient.delete(`${AI_CONFIG_BASE}/debug/requests`);
 }
 
 /**
@@ -182,7 +198,12 @@ export function streamChat(
     .then(async (response) => {
       if (!response.ok) {
         const text = await response.text();
-        onError({ message: `HTTP ${response.status}: ${text}` });
+        // This status came from Drill's own /chat endpoint (session, CSRF, permissions), not
+        // from the AI provider — provider failures arrive as an SSE "error" event instead.
+        // Say so, so a 401 here isn't mistaken for a bad API key.
+        onError({
+          message: `Drill rejected the chat request (HTTP ${response.status}) before it reached the AI provider: ${text}`,
+        });
         return;
       }
 

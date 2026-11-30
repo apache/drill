@@ -89,6 +89,20 @@ public interface LlmProvider {
   }
 
   /**
+   * The chat error for a non-2xx response from the AI provider. Names the provider side
+   * explicitly, so it can't be mistaken for Drill rejecting the browser's request, and points
+   * at the debug view (or how to turn it on) for the full request that was sent.
+   */
+  static String upstreamError(String url, int statusCode, String body, LlmConfig config) {
+    String msg = "The AI provider returned HTTP " + statusCode + " for " + url + ": "
+        + (body == null || body.isEmpty() ? "(empty response body)" : body);
+    if (config.isDebugMode()) {
+      return msg + "\n\nThe full request and response are in Prospector Settings -> Debug: Recent AI requests.";
+    }
+    return msg + "\n\nTurn on Debug mode in Prospector Settings to see the exact request that was sent.";
+  }
+
+  /**
    * Build a diagnostic string for a non-2xx HTTP response from a provider probe:
    * the URL hit, the status code, and the full response body. Intended for the
    * {@code details} field of a failed {@link ValidationResult} and for server logs.

@@ -26,6 +26,8 @@ import org.apache.drill.common.exceptions.DrillRuntimeException;
 import org.apache.drill.exec.exception.StoreException;
 import org.apache.drill.exec.server.rest.ai.AiEvent;
 import org.apache.drill.exec.server.rest.ai.AiEventLogger;
+import org.apache.drill.exec.server.rest.ai.AiHttpExchange;
+import org.apache.drill.exec.server.rest.ai.AiHttpTraceLog;
 import org.apache.drill.exec.server.rest.ai.LlmConfig;
 import org.apache.drill.exec.server.rest.ai.LlmProvider;
 import org.apache.drill.exec.server.rest.ai.LlmProviderRegistry;
@@ -41,6 +43,7 @@ import org.slf4j.LoggerFactory;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -189,6 +192,9 @@ public class AiConfigResources {
     @JsonProperty
     public Map<String, String> gatewayHeaders;
 
+    @JsonProperty
+    public boolean debugMode;
+
     public ConfigResponse() {
     }
 
@@ -237,6 +243,7 @@ public class AiConfigResources {
       this.usecaseId = config.getUsecaseId();
       this.clientCertPath = config.getClientCertPath();
       this.gatewayHeaders = config.getGatewayHeaders();
+      this.debugMode = config.isDebugMode();
     }
   }
 
@@ -347,6 +354,9 @@ public class AiConfigResources {
 
     @JsonProperty
     public Map<String, String> gatewayHeaders;
+
+    @JsonProperty
+    public Boolean debugMode;
 
     public UpdateConfigRequest() {
     }
@@ -594,6 +604,9 @@ public class AiConfigResources {
       if (request.gatewayHeaders != null) {
         existing.setGatewayHeaders(request.gatewayHeaders);
       }
+      if (request.debugMode != null) {
+        existing.setDebugMode(request.debugMode);
+      }
 
       store.put(CONFIG_KEY, existing);
 
@@ -765,6 +778,10 @@ public class AiConfigResources {
         testConfig.setGatewayHeaders(existing.getGatewayHeaders());
       }
 
+      // Always capture the test's own HTTP traffic so the result can show exactly what was
+      // sent, whether or not debug mode is saved on. Secrets are masked by SecretMasker.
+      testConfig.setDebugMode(true);
+
       String username = ProspectorResources.resolveUser(sc);
 
       LlmProvider provider = LlmProviderRegistry.get(testConfig.getProvider());
@@ -780,8 +797,9 @@ public class AiConfigResources {
       long start = System.currentTimeMillis();
       ValidationResult result = null;
       Exception failure = null;
-      try {
+      try (AiHttpTraceLog.Scope trace = AiHttpTraceLog.open("test")) {
         result = provider.validateConfig(testConfig);
+        result.withExchanges(new ArrayList<>(trace.exchanges()));
         return Response.ok(result).build();
       } catch (Exception e) {
         failure = e;
@@ -794,6 +812,25 @@ public class AiConfigResources {
       logger.error("Error testing AI config", e);
       return Response.ok(ValidationResult.error("Test failed: " + e.getMessage())).build();
     }
+  }
+
+  @GET
+  @Path("/debug/requests")
+  @Produces(MediaType.APPLICATION_JSON)
+  @Operation(summary = "Recent AI HTTP requests",
+      description = "The most recent AI provider HTTP exchanges captured on this Drillbit while "
+          + "debug mode is on (and by Test Connection), newest first. Secrets are masked; bodies "
+          + "may contain prompts and query data. In memory only, not persisted.")
+  public List<AiHttpExchange> getDebugRequests() {
+    return AiHttpTraceLog.recent();
+  }
+
+  @DELETE
+  @Path("/debug/requests")
+  @Operation(summary = "Clear captured AI HTTP requests")
+  public Response clearDebugRequests() {
+    AiHttpTraceLog.clear();
+    return Response.noContent().build();
   }
 
   @GET
