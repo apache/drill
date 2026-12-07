@@ -31,8 +31,9 @@ import org.apache.drill.exec.store.base.filter.ExprNode.ColRelOpConstNode;
 import org.apache.drill.exec.store.base.filter.ExprNode.OrNode;
 import org.apache.drill.exec.store.base.filter.FilterPushDownListener;
 import org.apache.drill.exec.store.base.filter.FilterPushDownStrategy;
+import org.apache.drill.exec.store.base.filter.RelOp;
 
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,9 @@ import java.util.Set;
  * The Splunk storage plugin accepts filters which are:
  * <ul>
  * <li>A single column = value expression </li>
+ * <li>A column [NOT] LIKE pattern expression, where the pattern is a
+ * string. These are sent to Splunk as a <code>| where like()</code> clause
+ * and also kept in Drill's filter.</li>
  * <li>An AND'ed set of such expressions,</li>
  * <li>If the value is one with an unambiguous conversion to
  * a string. (That is, not dates, binary, maps, etc.)</li>
@@ -97,7 +101,48 @@ public class SplunkPushDownListener implements FilterPushDownListener {
     }
 
     private ColRelOpConstNode acceptRelOp(ColRelOpConstNode relOp) {
-      return acceptColumn(relOp.colName) && acceptType(relOp.value.type) ? relOp : null;
+      if (!acceptColumn(relOp.colName)) {
+        return null;
+      }
+      if (SplunkUtils.SPECIAL_FIELDS.includes(relOp.colName) && !hasPlainValue(relOp.op)) {
+        // sourcetype, spl, earliestTime and latestTime are read as a value
+        return null;
+      }
+      switch (relOp.op) {
+        case LIKE:
+        case NOT_LIKE:
+          return acceptLikePattern(relOp) ? relOp : null;
+        case IS_NULL:
+        case IS_NOT_NULL:
+          // No value to check
+          return relOp;
+        default:
+          return acceptType(relOp.value.type) ? relOp : null;
+      }
+    }
+
+    private boolean hasPlainValue(RelOp op) {
+      switch (op) {
+        case IS_NULL:
+        case IS_NOT_NULL:
+        case LIKE:
+        case NOT_LIKE:
+          return false;
+        default:
+          return true;
+      }
+    }
+
+    /**
+     * Only accept a string pattern which can be written as an SPL string
+     * literal without escaping.
+     */
+    private boolean acceptLikePattern(ColRelOpConstNode relOp) {
+      if (relOp.value == null || relOp.value.type != MinorType.VARCHAR) {
+        return false;
+      }
+      String pattern = relOp.value.value.toString();
+      return !pattern.contains("\\") && !pattern.contains("\"");
     }
 
     /**
@@ -128,20 +173,50 @@ public class SplunkPushDownListener implements FilterPushDownListener {
     }
 
     /**
+     * True for filters whose Splunk form may not match SQL exactly: LIKE
+     * (case and multivalue fields) and the null tests, which Splunk answers
+     * by field presence (<code>foo=*</code>) rather than by SQL null.
+     */
+    private static boolean isInexact(RelOp op) {
+      switch (op) {
+        case LIKE:
+        case NOT_LIKE:
+        case IS_NULL:
+        case IS_NOT_NULL:
+          return true;
+        default:
+          return false;
+      }
+    }
+
+    /**
      * Convert the nodes to a map of param/string pairs using
      * the case specified in the storage plugin config.
      */
     @Override
     public Pair<GroupScan, List<RexNode>> transform(AndNode andNode) {
       Map<String, ExprNode.ColRelOpConstNode> filters = new HashMap<>();
+      List<RexNode> keptInDrill = new ArrayList<>();
       double selectivity = 1;
       for (ExprNode expr : andNode.children) {
         ColRelOpConstNode relOp = (ColRelOpConstNode) expr;
-        filters.put(filterParams.get(relOp.colName), relOp);
+        String key = filterParams.get(relOp.colName);
+        if (filters.containsKey(key)) {
+          // The scan holds one filter per column. Leave any further filter on
+          // the same column (x > 1 AND x < 5) to Drill rather than drop it.
+          keptInDrill.add(relOp.rexNode());
+          continue;
+        }
+        filters.put(key, relOp);
         selectivity *= relOp.op.selectivity();
+        if (isInexact(relOp.op)) {
+          // Splunk narrows the results; Drill still applies the exact SQL
+          // semantics to what comes back.
+          keptInDrill.add(relOp.rexNode());
+        }
       }
       SplunkGroupScan newScan = new SplunkGroupScan(groupScan, filters, selectivity);
-      return Pair.of(newScan, Collections.emptyList());
+      return Pair.of(newScan, keptInDrill);
     }
   }
 }

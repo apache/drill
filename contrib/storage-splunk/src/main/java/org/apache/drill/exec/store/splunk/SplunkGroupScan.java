@@ -351,10 +351,8 @@ public class SplunkGroupScan extends AbstractGroupScan {
       builder.addSourceType(sourcetype);
     }
 
-    // Add projected columns, skipping star and specials.
-    for (SchemaPath projectedColumn: columns) {
-      builder.addField(projectedColumn.getAsUnescapedPath());
-    }
+    // Add projected columns. A star query adds none, so Splunk returns every field.
+    builder.addFields(columns);
 
     // Apply filters
     builder.addFilters(filters);

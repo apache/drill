@@ -48,6 +48,7 @@ import static org.apache.drill.exec.rpc.user.security.testing.UserAuthenticatorT
 @Suite.SuiteClasses({
   SplunkConnectionTest.class,
   SplunkQueryBuilderTest.class,
+  SplunkPushDownListenerTest.class,
   SplunkLimitPushDownTest.class,
   SplunkIndexesTest.class,
   SplunkPluginTest.class,

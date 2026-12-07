@@ -25,7 +25,10 @@ package org.apache.drill.exec.store.base.filter;
 public enum RelOp {
   // Order of LT, LE, GE, GT is important for
   // value comparisons
-  EQ, NE, LT, LE, GE, GT, IS_NULL, IS_NOT_NULL;
+  EQ, NE, LT, LE, GE, GT, IS_NULL, IS_NOT_NULL,
+  // <col> [NOT] LIKE <const>, without an ESCAPE clause. These have no
+  // inverse: the pattern must be on the right.
+  LIKE, NOT_LIKE;
 
   /**
    * Return the result of flipping the sides of an
