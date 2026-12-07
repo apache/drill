@@ -220,6 +220,15 @@ public class FilterPushDownUtils {
       case FunctionNames.IS_NOT_NULL:
         op = RelOp.IS_NOT_NULL;
         break;
+      case FunctionNames.LIKE:
+        return checkLike(RelOp.LIKE, call);
+      case FunctionNames.NOT:
+        // NOT LIKE arrives as not(like(col, pattern))
+        if (call.argCount() == 1 && call.arg(0) instanceof FunctionCall
+            && FunctionNames.LIKE.equals(((FunctionCall) call.arg(0)).getName())) {
+          return checkLike(RelOp.NOT_LIKE, (FunctionCall) call.arg(0));
+        }
+        return null;
       default:
         return null;
       }
@@ -233,6 +242,18 @@ public class FilterPushDownUtils {
         }
         return relOpNode;
       }
+    }
+
+    /**
+     * Extracts <tt>&lt;col> [NOT] LIKE &lt;const></tt>. A LIKE with an
+     * ESCAPE clause (three arguments) or with the pattern on the left
+     * is not a candidate.
+     */
+    private ExprNode checkLike(RelOp op, FunctionCall likeCall) {
+      if (likeCall.argCount() != 2) {
+        return null;
+      }
+      return checkColOpConst(op, likeCall);
     }
 
     /**

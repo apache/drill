@@ -19,10 +19,12 @@
 package org.apache.drill.exec.store.splunk;
 
 import org.apache.drill.common.expression.SchemaPath;
+import org.apache.drill.exec.store.base.filter.ConstantHolder;
 import org.apache.drill.exec.store.base.filter.ExprNode;
 import org.apache.drill.exec.store.base.filter.RelOp;
 import com.google.common.base.Strings;
 
+import java.util.List;
 import java.util.Map;
 
 public class SplunkQueryBuilder {
@@ -37,11 +39,13 @@ public class SplunkQueryBuilder {
   private String sourceTypes;
   private String concatenatedFields;
   private String filters;
+  private String whereClauses;
   private int sourcetypeCount;
   private int limit;
 
   public SplunkQueryBuilder (String index) {
     this.filters = "";
+    this.whereClauses = "";
     sourcetypeCount = 0;
     query = "search index=" + index;
   }
@@ -61,6 +65,22 @@ public class SplunkQueryBuilder {
       this.sourceTypes += " OR sourcetype=\"" + sourceType + "\"";
     }
     sourcetypeCount++;
+  }
+
+  /**
+   * Adds the projected columns to the Splunk query. If the projection contains the
+   * star column, no field list is added, so Splunk returns every field. For
+   * <code>SELECT * ... WHERE foo='a'</code> Drill projects <code>[**, foo]</code>;
+   * adding <code>foo</code> alone would restrict the results to that one column.
+   * @param columns The columns Drill projects from the scan
+   */
+  public void addFields(List<SchemaPath> columns) {
+    if (columns == null || columns.stream().anyMatch(SchemaPath::isDynamicStar)) {
+      return;
+    }
+    for (SchemaPath column : columns) {
+      addField(column.getAsUnescapedPath());
+    }
   }
 
   /**
@@ -109,19 +129,42 @@ public class SplunkQueryBuilder {
   }
 
   /**
-   * Adds an isnotnull() filter to the Splunk query
-   * @param fieldName The field name which should be null
+   * Adds a <code>| where like()</code> clause to the Splunk query. Splunk's like()
+   * uses the same wildcards as SQL: <code>%</code> and <code>_</code>.
+   * @param fieldName The field to match
+   * @param pattern The SQL LIKE pattern
+   * @param negated True for NOT LIKE
    */
-  public void addNotNullFilter(String fieldName) {
-    filters = filters + " isnotnull(" + fieldName + ") ";
+  public void addLikeFilter(String fieldName, String pattern, boolean negated) {
+    whereClauses += " | where " + (negated ? "NOT " : "") + "like(" + fieldName + ", \"" + pattern + "\")";
   }
 
   /**
-   * Adds an isnull() filter to the Splunk query
+   * Converts a SQL LIKE pattern to a Splunk search wildcard. <code>%</code> becomes
+   * <code>*</code>, and so does <code>_</code>, which Splunk search has no single
+   * character wildcard for. The result matches a superset of the pattern.
+   * @param pattern The SQL LIKE pattern
+   * @return The Splunk search value
+   */
+  public static String toSearchWildcard(String pattern) {
+    return pattern.replace('%', '*').replace('_', '*').replaceAll("\\*+", "*");
+  }
+
+  /**
+   * Adds a filter to the Splunk query for events which have the field.
+   * <code>isnotnull()</code> is an eval function and cannot be used in a search.
+   * @param fieldName The field name which should not be null
+   */
+  public void addNotNullFilter(String fieldName) {
+    filters = filters + " " + fieldName + "=*";
+  }
+
+  /**
+   * Adds a filter to the Splunk query for events which do not have the field.
    * @param fieldName The field name which should be null
    */
   public void addNullFilter(String fieldName) {
-    filters = filters + " isnull(" + fieldName + ") ";
+    filters = filters + " NOT " + fieldName + "=*";
   }
 
   /**
@@ -135,7 +178,9 @@ public class SplunkQueryBuilder {
     for ( Map.Entry filter : filters.entrySet()) {
       String fieldName = ((ExprNode.ColRelOpConstNode)filter.getValue()).colName;
       RelOp operation = ((ExprNode.ColRelOpConstNode)filter.getValue()).op;
-      String value = ((ExprNode.ColRelOpConstNode)filter.getValue()).value.value.toString();
+      // IS NULL and IS NOT NULL have no value
+      ConstantHolder constant = ((ExprNode.ColRelOpConstNode)filter.getValue()).value;
+      String value = constant == null ? null : constant.value.toString();
 
       // Ignore special cases
       if (SplunkUtils.SPECIAL_FIELDS.includes(fieldName)) {
@@ -176,6 +221,18 @@ public class SplunkQueryBuilder {
         case IS_NOT_NULL:
           addNotNullFilter(fieldName);
           break;
+        case LIKE:
+          // A search term uses Splunk's index; it matches a superset of the
+          // pattern (case-insensitive, _ widened to *), and the where clause
+          // narrows it to the exact pattern.
+          addFilter(fieldName, toSearchWildcard(value), EQUAL_OPERATOR);
+          addLikeFilter(fieldName, value, false);
+          break;
+        case NOT_LIKE:
+          addLikeFilter(fieldName, value, true);
+          break;
+        default:
+          break;
       }
     }
   }
@@ -209,6 +266,9 @@ public class SplunkQueryBuilder {
     if (! Strings.isNullOrEmpty(filters)) {
       query += filters;
     }
+
+    // Add where clauses. These come before | fields so they can test any field.
+    query += whereClauses;
 
     // Add fields
     if (! Strings.isNullOrEmpty(concatenatedFields)) {

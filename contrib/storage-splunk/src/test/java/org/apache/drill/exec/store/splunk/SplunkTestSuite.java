@@ -51,6 +51,7 @@ import static org.junit.Assume.assumeTrue;
 @Suite.SuiteClasses({
   SplunkConnectionTest.class,
   SplunkQueryBuilderTest.class,
+  SplunkPushDownListenerTest.class,
   SplunkLimitPushDownTest.class,
   SplunkIndexesTest.class,
   SplunkPluginTest.class,
