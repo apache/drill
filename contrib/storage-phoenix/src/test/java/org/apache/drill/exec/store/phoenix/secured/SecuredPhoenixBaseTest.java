@@ -111,6 +111,9 @@ public abstract class SecuredPhoenixBaseTest extends ClusterTest {
     setDirectoryPermissions(udfDir);
 
     ClusterFixtureBuilder builder = ClusterFixture.builder(dirTestWatcher)
+        // user1 is the client these tests run queries as; submitting a physical plan
+        // directly is restricted to administrators, so user1 has to be one.
+        .setOptionDefault(ExecConstants.ADMIN_USERS_KEY, user1.getKey())
         .configProperty(ExecConstants.USER_AUTHENTICATION_ENABLED, true)
         .configProperty(ExecConstants.USER_AUTHENTICATOR_IMPL, UserAuthenticatorTestImpl.TYPE)
         .configNonStringProperty(ExecConstants.AUTHENTICATION_MECHANISMS, Lists.newArrayList("kerberos"))
