@@ -59,6 +59,7 @@ import org.apache.drill.exec.server.FailureUtils;
 import org.apache.drill.exec.server.options.OptionSet;
 import org.apache.drill.exec.testing.ControlsInjector;
 import org.apache.drill.exec.testing.ControlsInjectorFactory;
+import org.apache.drill.exec.util.ImpersonationUtil;
 import org.apache.drill.exec.util.Pointer;
 import org.apache.drill.exec.work.QueryWorkUnit;
 import org.apache.drill.exec.work.WorkManager.WorkerBee;
@@ -260,9 +261,11 @@ public class Foreman implements Runnable {
       // convert a run query request into action
       switch (queryRequest.getType()) {
       case LOGICAL:
+        checkPlanSubmissionPrivileges("LOGICAL");
         parseAndRunLogicalPlan(queryRequest.getPlan());
         break;
       case PHYSICAL:
+        checkPlanSubmissionPrivileges("PHYSICAL");
         parseAndRunPhysicalPlan(queryRequest.getPlan());
         break;
       case SQL:
@@ -274,6 +277,7 @@ public class Foreman implements Runnable {
         runSQL(sql);
         break;
       case EXECUTION:
+        checkPlanSubmissionPrivileges("EXECUTION");
         runFragment(queryRequest.getFragmentsList());
         break;
       case PREPARED_STATEMENT:
@@ -393,6 +397,37 @@ public class Foreman implements Runnable {
 
     public PhysicalFromLogicalExplain(final String json) {
       this.json = json;
+    }
+  }
+
+  /**
+   * Checks that the query user may submit a plan directly.
+   *
+   * <p>A plan or plan fragment submitted by a client bypasses the SQL layer,
+   * and with it every authorization check that layer performs. In particular, a
+   * plan may carry an inline storage plugin configuration, which the REST and
+   * SQL interfaces both treat as an administrative operation. Submitting a plan
+   * is therefore an administrative operation as well, and is restricted to
+   * administrators whenever user authentication is enabled.
+   *
+   * @param planType plan type named in the error message
+   * @throws UserException if the query user is not an administrator
+   */
+  private void checkPlanSubmissionPrivileges(final String planType) {
+    if (!queryContext.isUserAuthenticationEnabled()) {
+      return;
+    }
+    final OptionSet options = queryContext.getOptions();
+    if (!ImpersonationUtil.hasAdminPrivileges(
+        queryContext.getQueryUserName(),
+        ExecConstants.ADMIN_USERS_VALIDATOR.getAdminUsers(options),
+        ExecConstants.ADMIN_USER_GROUPS_VALIDATOR.getAdminUserGroups(options))) {
+      logger.warn("User {} attempted to submit a {} plan without administrator privileges.",
+          queryContext.getQueryUserName(), planType);
+      throw UserException.permissionError()
+          .message("Not authorized to submit a %s plan. Submitting a plan directly is "
+              + "restricted to administrators.", planType)
+          .build(logger);
     }
   }
 
