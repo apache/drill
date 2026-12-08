@@ -58,6 +58,7 @@
             SQL
           </label>
         </div>
+        <#if showPlanTypes == true>
         <div class="form-check">
           <label class="font-weight-bold">
             <input type="radio" name="queryType" id="physical" value="PHYSICAL">
@@ -70,6 +71,7 @@
             Logical
           </label>
         </div>
+        </#if>
       </div>
     </div>
 
