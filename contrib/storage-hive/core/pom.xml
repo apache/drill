@@ -88,6 +88,14 @@
           <groupId>co.cask.tephra</groupId>
           <artifactId>tephra-core</artifactId>
         </exclusion>
+        <!-- Derby is used only by Hive's embedded metastore. Drill reaches a
+             metastore over Thrift and no Drill code uses Derby, so keep a
+             database engine off the runtime classpath. Added back below,
+             test-scoped, for the tests that do start an embedded metastore. -->
+        <exclusion>
+          <groupId>org.apache.derby</groupId>
+          <artifactId>derby</artifactId>
+        </exclusion>
       </exclusions>
     </dependency>
     <dependency>
@@ -229,6 +237,13 @@
           <artifactId>jsp-api</artifactId>
         </exclusion>
       </exclusions>
+    </dependency>
+    <!-- Embedded metastore for the Hive tests; see the exclusion above. -->
+    <dependency>
+      <groupId>org.apache.derby</groupId>
+      <artifactId>derby</artifactId>
+      <version>10.14.1.0</version>
+      <scope>test</scope>
     </dependency>
     <!-- Used by complex types tests for loading nested data -->
     <dependency>
