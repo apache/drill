@@ -152,6 +152,23 @@ WHERE spl = '| makeresults
 When you execute a query in Drill for Splunk, the fields you select are pushed down to Splunk. Therefore, it will always be more efficient to explicitly specify fields to push
  down to Splunk rather than using `SELECT *` queries.
 
+### Filter Pushdown
+Filters in the `WHERE` clause that are joined by `AND` are pushed down to Splunk when they compare a field to a constant:
+
+* `=`, `!=`, `<`, `<=`, `>`, `>=` are added to the search, for example `foo="bar"`.
+* `IS NOT NULL` is added to the search as `foo=*` and `IS NULL` as `NOT foo=*`.
+* `LIKE` with a string pattern is added to the search as a wildcard term and sent as a `where` clause:
+  `foo LIKE 'ab_c%'` becomes `foo="ab*c*" | where like(foo, "ab_c%")`. The search term uses Splunk's index; it matches more than the
+  pattern (Splunk search ignores case and has no single-character wildcard), and the `where` clause applies the exact pattern.
+* `NOT LIKE` is sent as `| where NOT like(foo, "a%")`.
+
+Drill also applies the `LIKE`, `NOT LIKE`, `IS NULL` and `IS NOT NULL` filters to the results, so SQL semantics are kept exactly. A `LIKE`
+with an `ESCAPE` clause, or a pattern containing `\` or `"`, is evaluated in Drill only. The special fields (`sourcetype`, `spl`,
+`earliestTime`, `latestTime`) only take value filters such as `=`.
+
+Only one filter per field is sent to Splunk. If a query has more than one filter on the same field, such as `x > 1 AND x < 5`, the others are
+evaluated in Drill. `OR` conditions are evaluated in Drill.
+
  ### Special Fields
  There are several fields which can be included in a Drill query
 
