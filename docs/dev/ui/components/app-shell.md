@@ -1,6 +1,6 @@
 # App Shell
 
-Covers the components in `src/components/shell/` that own the global UI chrome: AppShell, Sidebar, Toolbar, LeftRail, RightInspector, PreferencesModal, BrowseDataDrawer, TrashBody, WorkspaceRecoveryBody.
+Covers the components in `src/components/shell/` that own the global UI chrome: AppShell, Sidebar, Toolbar, LeftRail, RightInspector, PreferencesModal, BrowseDataDrawer, TrashBody, WorkspaceRecoveryBody, LogLevelsBody.
 
 The shell renders once in `App.tsx` and stays mounted across navigations; pages render inside it. Pages do not own chrome — they register what they need via [`usePageChrome`](../contexts.md), and the shell renders whatever is currently registered.
 
@@ -147,6 +147,19 @@ Settings persist to localStorage with the `drill-` prefix. Most of the modal is 
 **File:** `src/components/shell/BrowseDataDrawer.tsx`
 
 Cross-cutting schema browser drawer. Opens from the Toolbar (`⌘B`) when no left rail is present (e.g. on the Projects page). Same tree component as the SQL Lab schema explorer, just rendered in a drawer instead of a rail.
+
+---
+
+## LogLevelsBody
+
+**File:** `src/components/shell/LogLevelsBody.tsx`
+
+The **Log Levels** section of `PreferencesModal`. Admin only. It lists the root logger and every logger with an explicit level, and lets an admin set a level from a dropdown (TRACE, DEBUG, INFO, WARN, ERROR, OFF), add a level for any logger or package by name, reset one logger, or reset everything.
+
+- **Scope.** A change applies to the Drillbit serving the UI only, and lasts until that Drillbit restarts (or Logback reloads `logback.xml`). Nothing is persisted, and other nodes are not touched. The section says so in a banner.
+- **Defaults.** The "Default" column is the level each logger had before the first change on this node, captured by `LogLevelManager` on first use; that is the level from `logback.xml`. Resetting a logger that `logback.xml` gave no level makes it inherit from its parent again, and it drops out of the list.
+- **Warning.** Setting `ROOT` or `org.apache.drill` to DEBUG or TRACE shows a warning toast, since it can grow the log quickly.
+- **API.** `GET`, `PUT` and `DELETE` on `/api/v1/logs/levels`, and `DELETE /api/v1/logs/levels/{logger}`, in `LogsResources` (admin role). The logic is in `LogLevelManager`. When SLF4J is bound to something other than Logback, the endpoints return 501 and the section shows the error.
 
 ---
 

@@ -52,6 +52,23 @@
   </properties>
 
   <dependencies>
+    <!--
+      Compiled against so LogLevelManager can change logger levels at runtime.
+      Provided, not compile: the root pom already puts logback on every module's
+      runtime classpath, and embedders of java-exec must not get it transitively.
+    -->
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-classic</artifactId>
+      <version>${logback.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-core</artifactId>
+      <version>${logback.version}</version>
+      <scope>provided</scope>
+    </dependency>
     <dependency>
       <groupId>org.eclipse.angus</groupId>
       <artifactId>angus-mail</artifactId>
