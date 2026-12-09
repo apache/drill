@@ -257,4 +257,11 @@ public class HttpClientFactoryTest {
     OkHttpClient client2 = HttpClientFactory.createClient(config2);
     assertEquals(8888, ((InetSocketAddress) client2.proxy().address()).getPort());
   }
+
+  @Test
+  public void proxyCredentialsAreStrippedFromEnvironmentProxyUrls() {
+    assertEquals("http://***@proxy.corp:8080",
+        HttpClientFactory.stripUserInfo("http://alice:s3cret@proxy.corp:8080"));
+    assertEquals("http://proxy.corp:8080", HttpClientFactory.stripUserInfo("http://proxy.corp:8080"));
+  }
 }

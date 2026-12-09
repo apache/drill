@@ -374,6 +374,8 @@ exec/java-exec/src/main/java/org/apache/drill/exec/server/rest/
     OAuth2GatewayProvider.java   - OAuth2 client-credentials + mTLS gateway
     HttpClientFactory.java       - Proxy, SSL/TLS, PEM mTLS, custom headers
     AiHttpTraceInterceptor.java  - Debug-mode capture of each exchange (app + network level)
+    AiConnectionEventListener.java - Logs each connection step / failure to drillbit.log
+    DiagnosticTrustManager.java - Logs the server chain when a certificate is rejected
     AiHttpTraceLog.java          - In-memory ring buffer of captured exchanges; per-thread scopes
     AiHttpExchange.java          - Captured exchange DTO
     SecretMasker.java            - Masks keys/tokens (fingerprint) and passwords in captures
@@ -450,6 +452,29 @@ it is not persisted or shared across a cluster. Bodies can contain prompts and q
 the endpoint is admin-only. Turn capture off when you are done. Exchanges are grouped by
 `AiHttpTraceLog.open(label)` scopes (`test`, `chat`, `workflow`); this relies on provider calls
 being synchronous (`Call.execute()`), so keep it that way or pass the scope explicitly.
+
+### Connection logging in drillbit.log
+
+Separate from the debug capture above, every AI HTTP client gets `AiConnectionEventListener`
+(an OkHttp `EventListener`) and, when certificates are verified, a `DiagnosticTrustManager`.
+Both log to `drillbit.log`, so a failure is on record even if capture was off. Lines for one
+call share an `ai-call-N` id.
+
+| Level | Logger | What |
+|---|---|---|
+| WARN (always) | `AiConnectionEventListener` | One line per failed call: the step that failed (DNS lookup, TCP connect, TLS handshake, sending the request, waiting for the response headers, reading the response body), elapsed time, proxy, resolved address, the cause chain, and a likely cause. |
+| WARN (always) | `DiagnosticTrustManager` | A rejected server certificate: the chain the server presented (subject, issuer, validity, SHA-256) and the truststore checked against, with a hint (self-signed, missing intermediate, TLS inspection). |
+| WARN (always) | `HttpClientFactory` | An expired or not-yet-valid client certificate, a keystore with no private key, an empty truststore, SSL verification turned off. |
+| DEBUG | `AiConnectionEventListener` | Each step with timings, and a summary when the call ends. |
+| DEBUG | `HttpClientFactory` | Effective client settings, truststore contents, the client certificate being presented, JVM/environment proxy settings that are ignored. |
+| DEBUG | `SensitiveHeaderRedactor` | The masked request line and headers. |
+| DEBUG | `DiagnosticTrustManager` | The chain of every accepted server certificate. |
+
+To get the DEBUG lines, set `org.apache.drill.exec.server.rest.ai` to DEBUG under
+Preferences → **Log Levels**. Clients are built per call, so it takes effect on the next request.
+All of it goes through `SecretMasker`. `describeSettings` (shown in both the log and the debug
+capture) also lists `-Dhttps.proxyHost` / `HTTPS_PROXY` and the like when set, because Prospector
+does not use them: "curl works from this host but Drill does not" is often one of these.
 
 ### Tool calls fail
 - Ensure the Drill cluster is running and accessible

@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -338,5 +339,25 @@ public class SensitiveHeaderRedactorTest {
     mockWebServer.takeRequest();
     mockWebServer.takeRequest();
     mockWebServer.takeRequest();
+  }
+
+  @Test
+  public void describeMasksCustomGatewayHeadersAndUrlSecrets() {
+    LlmConfig config = new LlmConfig();
+    config.setApiKey("gw-0123456789abcdefghijklmnopqrstuv");
+    SensitiveHeaderRedactor redactor = new SensitiveHeaderRedactor(new SecretMasker(config));
+
+    Request request = new Request.Builder()
+        .url("https://gateway.example.com/v1/chat?subscription-key=abcdefghijklmnopqrstuvwxyz0123")
+        .addHeader("x-gateway-key", "gw-0123456789abcdefghijklmnopqrstuv")
+        .addHeader("Ocp-Apim-Subscription-Key", "abcdefghijklmnopqrstuvwxyz0123")
+        .addHeader("X-Tenant-ID", "tenant-123")
+        .build();
+
+    String logged = redactor.describe(request);
+    assertFalse(logged.contains("gw-0123456789abcdefghijklmnopqrstuv"), logged);
+    assertFalse(logged.contains("abcdefghijklmnopqrstuvwxyz0123"), logged);
+    assertTrue(logged.contains("gw-0…stuv"), logged);
+    assertTrue(logged.contains("X-Tenant-ID: tenant-123"), logged);
   }
 }

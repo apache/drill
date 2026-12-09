@@ -41,11 +41,14 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -111,16 +114,26 @@ public class HttpClientFactory {
       builder.addInterceptor(new CustomHeadersInterceptor(config.getCustomHeaders()));
     }
 
-    // 5. Add logging/debugging interceptor (redacts sensitive headers)
+    // 5. Log each connection step to the Drillbit log: failures always (WARN), every step at
+    // DEBUG. Independent of debug mode, so a failure is on record before anyone turns it on.
+    SecretMasker masker = new SecretMasker(config);
+    builder.eventListenerFactory(AiConnectionEventListener.factory(masker));
+
+    // Request line and headers at DEBUG, masked. Added after the custom headers so it shows them.
+    if (SensitiveHeaderRedactor.isEnabled()) {
+      builder.addInterceptor(new SensitiveHeaderRedactor(masker));
+    }
+
     if (logger.isDebugEnabled()) {
-      builder.addInterceptor(new SensitiveHeaderRedactor());
+      StringBuilder settings = new StringBuilder();
+      describeSettings(config).forEach((k, v) -> settings.append("\n  ").append(k).append(": ").append(v));
+      logger.debug("AI HTTP client settings:{}", masker.scrub(settings.toString()));
     }
 
     // 6. Prospector debug mode: capture the full exchange for the admin debug view. Added
     // last so it sees the custom headers the interceptors above attach.
     if (config.isDebugMode()) {
-      AiHttpTraceInterceptor trace =
-          new AiHttpTraceInterceptor(new SecretMasker(config), describeSettings(config));
+      AiHttpTraceInterceptor trace = new AiHttpTraceInterceptor(masker, describeSettings(config));
       builder.addInterceptor(trace);
       builder.addNetworkInterceptor(trace.network());
     }
@@ -159,8 +172,50 @@ public class HttpClientFactory {
     s.put("timeouts", "connect " + orDefault(config.getConnectTimeoutSeconds(), DEFAULT_CONNECT_TIMEOUT)
         + "s, read " + orDefault(config.getReadTimeoutSeconds(), DEFAULT_READ_TIMEOUT)
         + "s, write " + orDefault(config.getWriteTimeoutSeconds(), DEFAULT_WRITE_TIMEOUT) + "s");
+    if (config.getCustomHeaders() != null && !config.getCustomHeaders().isEmpty()) {
+      s.put("customHeaders", String.join(", ", config.getCustomHeaders().keySet()));
+    }
+    String jvmProxy = describeJvmProxySettings();
+    if (jvmProxy != null) {
+      s.put("jvmProxySettings", jvmProxy + (isSet(config.getProxyUrl())
+          ? " (ignored: the Proxy URL above is used)"
+          : " (ignored: set Proxy URL here if the endpoint needs a proxy)"));
+    }
     s.put("javaVersion", System.getProperty("java.version"));
     return s;
+  }
+
+  private static final String[] PROXY_PROPERTIES = {
+      "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts"
+  };
+  private static final String[] PROXY_ENV = {
+      "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"
+  };
+
+  /**
+   * JVM properties and environment variables that set a proxy for other HTTP clients but not
+   * for Prospector. Listed because "curl works from this host, Drill does not" is often one of
+   * these. Credentials in a proxy URL are removed. Null when none is set.
+   */
+  static String describeJvmProxySettings() {
+    List<String> found = new ArrayList<>();
+    for (String name : PROXY_PROPERTIES) {
+      String value = System.getProperty(name);
+      if (isSet(value)) {
+        found.add("-D" + name + "=" + value);
+      }
+    }
+    for (String name : PROXY_ENV) {
+      String value = System.getenv(name);
+      if (isSet(value)) {
+        found.add(name + "=" + stripUserInfo(value));
+      }
+    }
+    return found.isEmpty() ? null : String.join(", ", found);
+  }
+
+  static String stripUserInfo(String proxyUrl) {
+    return proxyUrl.replaceAll("(://)[^@/]*@", "$1***@");
   }
 
   private static int orDefault(Integer value, int fallback) {
@@ -210,10 +265,6 @@ public class HttpClientFactory {
     boolean hasPemCert = isSet(config.getClientCertPath());
     boolean verifyOff = Boolean.FALSE.equals(config.getVerifySSL());
 
-    if (!(hasKeystore || hasTruststore || hasPemCert || verifyOff)) {
-      return; // OkHttp defaults: JVM truststore, full verification.
-    }
-
     // The client certificate (mTLS) is independent of server verification: present it
     // whether or not the server's certificate is checked.
     KeyManager[] keyManagers = null;
@@ -237,14 +288,57 @@ public class HttpClientFactory {
       trustManager = TRUST_ALL;
       builder.hostnameVerifier((hostname, session) -> true);
     } else if (hasTruststore) {
-      trustManager = (X509TrustManager) loadTrustManagers(config)[0];
+      // Wrapped so a rejected server certificate is explained in the log; decisions unchanged.
+      trustManager = new DiagnosticTrustManager(firstX509(loadTrustManagers(config)),
+          "truststore " + config.getTruststorePath().trim());
     } else {
-      trustManager = getDefaultTrustManager();
+      trustManager = new DiagnosticTrustManager(getDefaultTrustManager(), defaultTrustSource());
     }
 
     SSLContext sslContext = SSLContext.getInstance("TLS");
     sslContext.init(keyManagers, new TrustManager[] {trustManager}, new SecureRandom());
     builder.sslSocketFactory(sslContext.getSocketFactory(), trustManager);
+  }
+
+  /** Names the JVM default truststore the way the JDK picks it. */
+  static String defaultTrustSource() {
+    String configured = System.getProperty("javax.net.ssl.trustStore");
+    if (isSet(configured)) {
+      return "JVM truststore " + configured + " (-Djavax.net.ssl.trustStore)";
+    }
+    return "JVM default truststore (" + Paths.get(System.getProperty("java.home"), "lib", "security",
+        "cacerts") + ")";
+  }
+
+  private static X509TrustManager firstX509(TrustManager[] managers) {
+    for (TrustManager tm : managers) {
+      if (tm instanceof X509TrustManager) {
+        return (X509TrustManager) tm;
+      }
+    }
+    throw new IllegalStateException("No X509TrustManager found");
+  }
+
+  /** Logs the client certificate being presented, and warns if it is outside its validity. */
+  private static void logClientCertificate(String source, Certificate cert) {
+    if (!(cert instanceof X509Certificate)) {
+      return;
+    }
+    X509Certificate x509 = (X509Certificate) cert;
+    try {
+      x509.checkValidity();
+    } catch (CertificateExpiredException e) {
+      logger.warn("AI client certificate from {} expired on {}: subject={}", source,
+          x509.getNotAfter().toInstant(), x509.getSubjectX500Principal().getName());
+      return;
+    } catch (CertificateNotYetValidException e) {
+      logger.warn("AI client certificate from {} is not valid until {}: subject={}", source,
+          x509.getNotBefore().toInstant(), x509.getSubjectX500Principal().getName());
+      return;
+    }
+    logger.debug("AI client certificate from {}: subject={}; issuer={}; expires {}", source,
+        x509.getSubjectX500Principal().getName(), x509.getIssuerX500Principal().getName(),
+        x509.getNotAfter().toInstant());
   }
 
   /** Trusts every certificate chain. Used only when the admin turns SSL verification off. */
@@ -274,6 +368,18 @@ public class HttpClientFactory {
     KeyStore keyStore = KeyStore.getInstance(keystoreType);
     try (FileInputStream fis = new FileInputStream(keystorePath)) {
       keyStore.load(fis, keystorePassword != null ? keystorePassword.toCharArray() : null);
+    }
+    boolean hasKey = false;
+    for (String alias : Collections.list(keyStore.aliases())) {
+      if (keyStore.isKeyEntry(alias)) {
+        hasKey = true;
+        logClientCertificate("keystore " + keystorePath + " (alias " + alias + ")",
+            keyStore.getCertificate(alias));
+      }
+    }
+    if (!hasKey) {
+      logger.warn("AI client keystore {} has no private key entry, so no client certificate "
+          + "will be presented.", keystorePath);
     }
 
     KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
@@ -318,6 +424,21 @@ public class HttpClientFactory {
       }
     }
 
+    if (trustStore.size() == 0) {
+      logger.warn("AI truststore {} contains no certificates, so no server will be trusted.",
+          truststorePath);
+    } else if (logger.isDebugEnabled()) {
+      StringBuilder subjects = new StringBuilder();
+      for (String alias : Collections.list(trustStore.aliases())) {
+        Certificate cert = trustStore.getCertificate(alias);
+        if (cert instanceof X509Certificate) {
+          subjects.append("\n  ").append(((X509Certificate) cert).getSubjectX500Principal().getName());
+        }
+      }
+      logger.debug("AI truststore {} holds {} certificate(s):{}", truststorePath, trustStore.size(),
+          subjects);
+    }
+
     TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
     tmf.init(trustStore);
 
@@ -359,6 +480,7 @@ public class HttpClientFactory {
       throw new IllegalArgumentException("No unencrypted PRIVATE KEY (PKCS#8) block found in PEM: "
           + pemPath);
     }
+    logClientCertificate("PEM " + pemPath, chain.get(0));
     byte[] keyDer = Base64.getMimeDecoder().decode(keyMatcher.group(1).trim());
     PrivateKey privateKey = parsePkcs8PrivateKey(keyDer);
 
@@ -391,11 +513,6 @@ public class HttpClientFactory {
   private static X509TrustManager getDefaultTrustManager() throws Exception {
     TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
     tmf.init((KeyStore) null);
-    for (TrustManager tm : tmf.getTrustManagers()) {
-      if (tm instanceof X509TrustManager) {
-        return (X509TrustManager) tm;
-      }
-    }
-    throw new IllegalStateException("No X509TrustManager found");
+    return firstX509(tmf.getTrustManagers());
   }
 }

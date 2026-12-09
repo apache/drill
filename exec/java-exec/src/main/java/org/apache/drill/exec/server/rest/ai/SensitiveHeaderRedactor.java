@@ -24,39 +24,54 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.util.Set;
 
 /**
- * OkHttp interceptor that redacts sensitive headers in debug logs.
- * Prevents accidental exposure of API keys, auth tokens, etc. in logs.
+ * Logs each AI request line and its headers at DEBUG, masked with {@link SecretMasker}.
+ *
+ * <p>Masking is by header name (anything containing key, token, secret, auth, password,
+ * cookie and so on) and by value (the configured API key, consumer secret and passwords,
+ * wherever they appear), so a custom gateway header such as {@code x-gateway-key} is masked
+ * too, not only a fixed list of well-known names. Keys are shown as fingerprints (first and
+ * last four characters, length, SHA-256 prefix), which is enough to tell whether the
+ * configured key is the one being sent.
  */
 public class SensitiveHeaderRedactor implements Interceptor {
   private static final Logger logger = LoggerFactory.getLogger(SensitiveHeaderRedactor.class);
 
-  private static final Set<String> SENSITIVE_HEADERS = Set.of(
-      "authorization",
-      "x-api-key",
-      "proxy-authorization",
-      "cookie",
-      "x-auth-token",
-      "api-key"
-  );
+  private final SecretMasker masker;
+
+  /** Masks by header name only; no configured secrets are known. */
+  public SensitiveHeaderRedactor() {
+    this(new SecretMasker(new LlmConfig()));
+  }
+
+  public SensitiveHeaderRedactor(SecretMasker masker) {
+    this.masker = masker;
+  }
+
+  /** Whether this interceptor would log anything; checked when a client is built. */
+  public static boolean isEnabled() {
+    return logger.isDebugEnabled();
+  }
 
   @Override
   public Response intercept(Chain chain) throws IOException {
     Request request = chain.request();
     if (logger.isDebugEnabled()) {
-      StringBuilder logMsg = new StringBuilder("HTTP Request: ")
-          .append(request.method()).append(" ").append(request.url());
-
-      for (String headerName : request.headers().names()) {
-        String value = SENSITIVE_HEADERS.contains(headerName.toLowerCase())
-            ? "[REDACTED]"
-            : request.header(headerName);
-        logMsg.append("\n  ").append(headerName).append(": ").append(value);
-      }
-      logger.debug(logMsg.toString());
+      logger.debug(describe(request));
     }
     return chain.proceed(request);
+  }
+
+  /** The request line and headers, masked. */
+  String describe(Request request) {
+    StringBuilder logMsg = new StringBuilder("HTTP Request: ")
+        .append(request.method()).append(' ').append(masker.url(request.url()));
+    for (int i = 0; i < request.headers().size(); i++) {
+      String name = request.headers().name(i);
+      logMsg.append("\n  ").append(name).append(": ")
+          .append(masker.header(name, request.headers().value(i)));
+    }
+    return logMsg.toString();
   }
 }
