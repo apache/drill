@@ -37,8 +37,11 @@ import org.slf4j.LoggerFactory;
 
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
@@ -53,6 +56,7 @@ import java.io.FileFilter;
 import java.io.FileReader;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -171,6 +175,92 @@ public class LogsResources {
     return Response.ok(file)
         .header(HttpHeaders.CONTENT_DISPOSITION, String.format("attachment;filename=\"%s\"", name))
         .build();
+  }
+
+  // ---------------------------------------------------------------------
+  // Runtime log levels. Changes apply to this Drillbit only and last until
+  // restart; see LogLevelManager.
+  // ---------------------------------------------------------------------
+
+  @GET
+  @Path("/api/v1/logs/levels")
+  @Produces(MediaType.APPLICATION_JSON)
+  public Response getLogLevels() {
+    if (!LogLevelManager.isLogbackBound()) {
+      return logbackUnavailable();
+    }
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("levels", LogLevelManager.LEVELS);
+    body.put("loggers", LogLevelManager.list());
+    return Response.ok(body).build();
+  }
+
+  @PUT
+  @Path("/api/v1/logs/levels")
+  @Consumes(MediaType.APPLICATION_JSON)
+  @Produces(MediaType.APPLICATION_JSON)
+  public Response setLogLevel(SetLogLevelRequest request) {
+    if (!LogLevelManager.isLogbackBound()) {
+      return logbackUnavailable();
+    }
+    if (request == null) {
+      return badRequest("Request body is required");
+    }
+    try {
+      return Response.ok(LogLevelManager.setLevel(request.logger, request.level)).build();
+    } catch (IllegalArgumentException e) {
+      return badRequest(e.getMessage());
+    }
+  }
+
+  @DELETE
+  @Path("/api/v1/logs/levels/{logger}")
+  @Produces(MediaType.APPLICATION_JSON)
+  public Response resetLogLevel(@PathParam("logger") String loggerName) {
+    if (!LogLevelManager.isLogbackBound()) {
+      return logbackUnavailable();
+    }
+    try {
+      return Response.ok(LogLevelManager.reset(loggerName)).build();
+    } catch (IllegalArgumentException e) {
+      return badRequest(e.getMessage());
+    }
+  }
+
+  @DELETE
+  @Path("/api/v1/logs/levels")
+  @Produces(MediaType.APPLICATION_JSON)
+  public Response resetAllLogLevels() {
+    if (!LogLevelManager.isLogbackBound()) {
+      return logbackUnavailable();
+    }
+    LogLevelManager.resetAll();
+    return getLogLevels();
+  }
+
+  private static Response logbackUnavailable() {
+    return Response.status(Response.Status.NOT_IMPLEMENTED)
+        .entity(Collections.singletonMap("message",
+            "Log levels can only be changed when Drill logs through Logback"))
+        .build();
+  }
+
+  private static Response badRequest(String message) {
+    return Response.status(Response.Status.BAD_REQUEST)
+        .entity(Collections.singletonMap("message", message))
+        .build();
+  }
+
+  public static class SetLogLevelRequest {
+    public final String logger;
+    public final String level;
+
+    @JsonCreator
+    public SetLogLevelRequest(@JsonProperty("logger") String logger,
+                              @JsonProperty("level") String level) {
+      this.logger = logger;
+      this.level = level;
+    }
   }
 
   @GET

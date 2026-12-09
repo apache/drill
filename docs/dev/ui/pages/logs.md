@@ -62,5 +62,6 @@ Breadcrumb: `Administration > Server Logs`. Toolbar: tab switcher, refresh. Righ
 
 ## Quirks
 
+- Logger levels are not changed here: they live in **Preferences → Log Levels** (see `LogLevelsBody` in [`../components/app-shell.md`](../components/app-shell.md)), which uses the `/api/v1/logs/levels` endpoints in the same `LogsResources` class.
 - Large files are loaded as plain text; very large logs can be slow to render. The drawer paginates by line count to keep React responsive.
 - The pre-canned queries assume `.drilllog` files in the configured directory; if logs are rotated to a different format, queries silently return zero rows.

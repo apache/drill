@@ -16,6 +16,7 @@
  * limitations under the License.
  */
 import axios from 'axios';
+import apiClient from './client';
 
 export interface LogFile {
   name: string;
@@ -63,5 +64,51 @@ export async function getLogSqlStatus(): Promise<LogSqlStatus> {
 
 export async function setupLogSql(): Promise<LogSetupResponse> {
   const { data } = await axios.post<LogSetupResponse>('/api/v1/logs/sql-setup');
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime log levels (admin only). Changes apply to the Drillbit serving the
+// request and last until it restarts.
+// ---------------------------------------------------------------------------
+
+export interface LoggerLevel {
+  /** Logger name; 'ROOT' for the root logger. */
+  name: string;
+  /** Level set on this logger, or null when it inherits from its parent. */
+  level: string | null;
+  /** Level in force after inheritance. */
+  effectiveLevel: string;
+  /** Level from logback.xml, or null when the file set none. */
+  defaultLevel: string | null;
+  /** True when the level differs from defaultLevel. */
+  modified: boolean;
+  root: boolean;
+}
+
+export interface LogLevelsResponse {
+  levels: string[];
+  loggers: LoggerLevel[];
+}
+
+const LOG_LEVELS_BASE = '/api/v1/logs/levels';
+
+export async function getLogLevels(): Promise<LogLevelsResponse> {
+  const { data } = await apiClient.get<LogLevelsResponse>(LOG_LEVELS_BASE);
+  return data;
+}
+
+export async function setLogLevel(logger: string, level: string): Promise<LoggerLevel> {
+  const { data } = await apiClient.put<LoggerLevel>(LOG_LEVELS_BASE, { logger, level });
+  return data;
+}
+
+export async function resetLogLevel(logger: string): Promise<LoggerLevel> {
+  const { data } = await apiClient.delete<LoggerLevel>(`${LOG_LEVELS_BASE}/${encodeURIComponent(logger)}`);
+  return data;
+}
+
+export async function resetAllLogLevels(): Promise<LogLevelsResponse> {
+  const { data } = await apiClient.delete<LogLevelsResponse>(LOG_LEVELS_BASE);
   return data;
 }

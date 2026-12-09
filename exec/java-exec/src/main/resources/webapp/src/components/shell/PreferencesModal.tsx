@@ -28,12 +28,14 @@ import {
   BgColorsOutlined,
   HistoryOutlined,
   DeleteOutlined,
+  ControlOutlined,
 } from '@ant-design/icons';
 import { ProspectorSettingsBody } from '../prospector/ProspectorSettingsModal';
 import { SmtpSettingsBody } from '../smtp/SmtpSettingsModal';
 import { ProfileSettingsBody } from '../data-profiler/ProfileSettingsModal';
 import WorkspaceRecoveryBody from './WorkspaceRecoveryBody';
 import TrashBody from './TrashBody';
+import LogLevelsBody from './LogLevelsBody';
 import { useTheme } from '../../hooks/useTheme';
 
 interface Section {
@@ -134,6 +136,13 @@ export default function PreferencesModal({ open, onClose, initialKey = 'appearan
       subtitle: 'All Drill server options',
       icon: <SettingOutlined />,
       navigateTo: '/options',
+    },
+    {
+      key: 'logLevels',
+      title: 'Log Levels',
+      subtitle: 'Change logger verbosity at runtime',
+      icon: <ControlOutlined />,
+      render: () => <LogLevelsBody />,
     },
     {
       key: 'logs',
