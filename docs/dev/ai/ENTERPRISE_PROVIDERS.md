@@ -481,6 +481,10 @@ the cause.
    keytool -list -v -keystore truststore.jks
    ```
 4. For self-signed certs (development only), uncheck "Verify SSL Certificates"
+5. Read the `AI endpoint certificate not trusted` warning in `drillbit.log`: it lists the chain
+   the server actually presented and the truststore Drill checked it against (see
+   [Monitoring](#monitoring)). A chain issued by your proxy vendor rather than the AI provider
+   means TLS inspection.
 
 ### Proxy Authentication Fails
 
@@ -560,16 +564,39 @@ Use "Test Connection" button to verify:
 
 ### Monitoring
 
-Enable debug logging to see HTTP requests/responses:
+Every AI HTTP call (chat, workflow `ai_summary`, OAuth2 token call, Test Connection) is logged to
+`drillbit.log` by `AiConnectionEventListener`, whether or not debug capture is on. See
+[Connection logging](../PROSPECTOR.md#connection-logging-in-drillbitlog) for the full reference.
+
+**Always on (WARN).** One line per failed call, naming the step that failed, the route and a
+likely cause:
+
 ```
-# In log4j2.xml
-<Logger name="org.apache.drill.exec.server.rest.ai" level="debug"/>
+WARN  o.a.d.e.s.r.a.AiConnectionEventListener - ai-call-42 POST https://ai.corp.example/v1/chat/completions
+  failed during TLS handshake after 87 ms (proxy DIRECT, address ai.corp.example/10.20.30.40:443):
+  javax.net.ssl.SSLHandshakeException: PKIX path building failed ... Likely cause: the server's
+  certificate is not trusted by the configured truststore. ...
 ```
 
-Debug logs will show:
-- Outgoing HTTP requests (with headers redacted)
-- Response status codes
-- Any parsing errors
+When the failure is an untrusted certificate, `DiagnosticTrustManager` logs, just before it, the
+chain the server presented (subject, issuer, validity, SHA-256) and the truststore it was checked
+against. If the issuer is your organization's proxy or TLS-inspection CA, the traffic is being
+intercepted, and that CA is the one to add to the truststore.
+
+**On request (DEBUG).** Set the logger `org.apache.drill.exec.server.rest.ai` to DEBUG, either
+in the web UI (Preferences → **Log Levels**, takes effect on the next call, until restart) or in
+`conf/logback.xml`:
+
+```xml
+<logger name="org.apache.drill.exec.server.rest.ai" level="debug"/>
+```
+
+DEBUG adds, per call: the effective client settings (proxy, truststore, client certificate,
+timeouts, custom header names, and any JVM or environment proxy settings that are being
+ignored), proxy selection, DNS results, each TCP connect attempt, the TLS version and cipher,
+the masked request line and headers, the response status and a timing summary
+(`dns 3 ms, connect 41 ms, tls 120 ms, first byte 900 ms`). Keys and tokens are masked the same
+way as in the debug capture.
 
 ## FAQ
 

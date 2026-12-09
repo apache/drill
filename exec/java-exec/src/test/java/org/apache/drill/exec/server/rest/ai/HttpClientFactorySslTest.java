@@ -17,6 +17,7 @@
  */
 package org.apache.drill.exec.server.rest.ai;
 
+import ch.qos.logback.classic.Level;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -38,6 +39,7 @@ import java.security.KeyStore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The "Verify SSL Certificates" switch against a real HTTPS server with a self-signed
@@ -126,5 +128,43 @@ public class HttpClientFactorySslTest {
     config.setTruststoreType("PKCS12");
     config.setVerifySSL(false);
     assertEquals(200, get(config));
+  }
+
+  @Test
+  public void rejectedCertificateIsExplainedInTheLog() {
+    LlmConfig config = new LlmConfig();
+    config.setVerifySSL(true);
+    try (CapturedLogs trust = new CapturedLogs(DiagnosticTrustManager.class, Level.INFO);
+         CapturedLogs calls = new CapturedLogs(AiConnectionEventListener.class, Level.INFO)) {
+      assertThrows(SSLException.class, () -> get(config));
+
+      String chain = String.join("\n", trust.at(Level.WARN));
+      assertTrue(chain.contains("AI endpoint certificate not trusted"), chain);
+      assertTrue(chain.contains("JVM"), chain);
+      assertTrue(chain.contains("subject=CN=localhost"), chain);
+      assertTrue(chain.contains("sha256="), chain);
+      assertTrue(chain.contains("self-signed"), chain);
+
+      String call = String.join("\n", calls.at(Level.WARN));
+      assertTrue(call.contains("failed during TLS handshake"), call);
+      assertTrue(call.contains("not trusted"), call);
+    }
+  }
+
+  @Test
+  public void trustedCertificateIsLoggedOnlyAtDebug() throws Exception {
+    // The server's own keystore as truststore: verification on, and it passes.
+    LlmConfig config = new LlmConfig();
+    config.setVerifySSL(true);
+    config.setTruststorePath(tempDir.resolve("server.p12").toString());
+    config.setTruststorePassword(new String(PASSWORD));
+    config.setTruststoreType("PKCS12");
+    try (CapturedLogs trust = new CapturedLogs(DiagnosticTrustManager.class, Level.DEBUG)) {
+      assertEquals(200, get(config));
+      assertTrue(trust.at(Level.WARN).isEmpty(), trust.all());
+      String debug = String.join("\n", trust.at(Level.DEBUG));
+      assertTrue(debug.contains("certificate trusted"), debug);
+      assertTrue(debug.contains("server.p12"), debug);
+    }
   }
 }
