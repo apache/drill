@@ -411,7 +411,7 @@ public class HttpBatchReader implements ManagedReader<SchemaNegotiator> {
         // Case when the next page field is used.
         if ((!paginationFields.containsKey(indexPaginator.getNextPageParam()))
             || paginationFields.get(indexPaginator.getNextPageParam()) == null
-            || paginationFields.get(indexPaginator.getNextPageParam()) == "true") {
+            || "true".equals(String.valueOf(paginationFields.get(indexPaginator.getNextPageParam())))) {
           // End pagination
           paginator.notifyPartialPage();
         } else {
@@ -465,3 +465,4 @@ public class HttpBatchReader implements ManagedReader<SchemaNegotiator> {
     }
   }
 }
+
