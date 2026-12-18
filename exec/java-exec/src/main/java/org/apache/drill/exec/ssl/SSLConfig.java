@@ -141,8 +141,9 @@ public abstract class SSLConfig {
           // Use null as the truststore which will result in the default truststore being picked up
           logger.debug("Initializing truststore {}.", getTrustStorePath());
           ts = KeyStore.getInstance(!trustStoreType.isEmpty() ? trustStoreType : KeyStore.getDefaultType());
-          InputStream tsStream = new FileInputStream(getTrustStorePath());
-          ts.load(tsStream, getTrustStorePassword().toCharArray());
+          try (InputStream tsStream = new FileInputStream(getTrustStorePath())) {
+            ts.load(tsStream, getTrustStorePassword().toCharArray());
+          }
       } else {
         logger.debug("Initializing default truststore.");
       }
@@ -175,14 +176,15 @@ public abstract class SSLConfig {
       }
       KeyStore ks =
           KeyStore.getInstance(!keyStoreType.isEmpty() ? keyStoreType : KeyStore.getDefaultType());
-      //initialize the key manager factory
-      // Will throw an exception if the file is not found/accessible.
-      InputStream ksStream = new FileInputStream(keyStorePath);
       // A key password CANNOT be null or an empty string.
       if (keyStorePassword.isEmpty()) {
         throw new DrillException("The Keystore password cannot be empty.");
       }
-      ks.load(ksStream, keyStorePassword.toCharArray());
+      //initialize the key manager factory
+      // Will throw an exception if the file is not found/accessible.
+      try (InputStream ksStream = new FileInputStream(keyStorePath)) {
+        ks.load(ksStream, keyStorePassword.toCharArray());
+      }
       // Empty Keystore. (Remarkably, it is possible to do this).
       if (ks.size() == 0) {
         throw new DrillException("The Keystore has no entries.");
@@ -293,3 +295,4 @@ public abstract class SSLConfig {
     return sb.toString();
   }
 }
+
