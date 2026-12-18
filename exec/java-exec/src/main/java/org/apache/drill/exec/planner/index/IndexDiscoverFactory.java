@@ -41,7 +41,7 @@ public class IndexDiscoverFactory {
     try {
       if (config != null ) {
         String discoverClassName = config.getValue(INDEX_DISCOVER_CLASS_KEY);
-        if(discoverClassName!= null && discoverClassName != "") {
+        if (discoverClassName != null && !discoverClassName.isEmpty()) {
           discoverClass = Class.forName(discoverClassName);
         }
       }
@@ -73,3 +73,4 @@ public class IndexDiscoverFactory {
   }
 
 }
+
