@@ -288,10 +288,8 @@ public class SplunkBatchReader implements ManagedReader<SchemaNegotiator> {
       filters.remove("sourcetype");
     }
 
-    // Add projected columns, skipping star and specials.
-    for (SchemaPath projectedColumn: projectedColumns) {
-      builder.addField(projectedColumn.getAsUnescapedPath());
-    }
+    // Add projected columns. A star query adds none, so Splunk returns every field.
+    builder.addFields(projectedColumns);
 
     // Apply filters
     builder.addFilters(filters);
