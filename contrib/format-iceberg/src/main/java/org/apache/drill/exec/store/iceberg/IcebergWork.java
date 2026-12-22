@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.util.Base64;
@@ -84,6 +85,41 @@ public class IcebergWork {
 
     private static final Logger logger = LoggerFactory.getLogger(IcebergWorkDeserializer.class);
 
+    /**
+     * Classes that the tasks of data tables and metadata tables consist of. The serialized task is a part of
+     * the physical plan, and a client may submit a plan of its own, so any other class is rejected
+     * before an instance of it is created.
+     */
+    private static final ObjectInputFilter SCAN_TASK_FILTER = ObjectInputFilter.Config.createFilter(String.join(";",
+      "org.apache.iceberg.*",
+      "org.apache.iceberg.expressions.*",
+      "org.apache.iceberg.transforms.*",
+      "org.apache.iceberg.types.*",
+      "org.apache.iceberg.util.SerializableMap",
+      "org.apache.iceberg.relocated.com.google.common.collect.Immutable*",
+      "org.apache.iceberg.relocated.com.google.common.collect.JdkBackedImmutable*",
+      "org.apache.iceberg.relocated.com.google.common.collect.RegularImmutable*",
+      "org.apache.iceberg.relocated.com.google.common.collect.SingletonImmutable*",
+      // HadoopFileIO holds its configuration in a lambda
+      "org.apache.iceberg.hadoop.HadoopFileIO*",
+      "org.apache.iceberg.hadoop.SerializableConfiguration",
+      "java.lang.invoke.SerializedLambda",
+      "java.lang.Boolean",
+      "java.lang.Double",
+      "java.lang.Enum",
+      "java.lang.Float",
+      "java.lang.Integer",
+      "java.lang.Long",
+      "java.lang.Number",
+      "java.lang.Object",
+      "java.math.BigDecimal",
+      "java.math.BigInteger",
+      "java.util.ArrayList",
+      "java.util.HashMap",
+      "java.util.Map$Entry",
+      "java.util.UUID",
+      "!*"));
+
     public IcebergWorkDeserializer() {
       super(IcebergWork.class);
     }
@@ -93,6 +129,7 @@ public class IcebergWork {
       JsonNode node = p.getCodec().readTree(p);
       String scanTaskString = node.get(IcebergWorkSerializer.SCAN_TASK_FIELD).asText();
       try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(scanTaskString)))) {
+        ois.setObjectInputFilter(SCAN_TASK_FILTER);
         Object scanTask = ois.readObject();
         return new IcebergWork((CombinedScanTask) scanTask);
       } catch (ClassNotFoundException e) {

@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.util.Base64;
@@ -81,6 +82,24 @@ public class PaimonWork {
 
     private static final Logger logger = LoggerFactory.getLogger(PaimonWorkDeserializer.class);
 
+    /**
+     * Classes that the splits of data tables and system tables consist of. The serialized split is a part of
+     * the physical plan, and a client may submit a plan of its own, so any other class is rejected
+     * before an instance of it is created.
+     */
+    private static final ObjectInputFilter SPLIT_FILTER = ObjectInputFilter.Config.createFilter(String.join(";",
+      "org.apache.paimon.table.source.*",
+      "org.apache.paimon.table.system.*",
+      "org.apache.paimon.table.FallbackReadFileStoreTable$FallbackDataSplit",
+      "org.apache.paimon.predicate.*",
+      "org.apache.paimon.types.*",
+      "org.apache.paimon.data.BinaryRow",
+      "org.apache.paimon.data.BinarySection",
+      "org.apache.paimon.fs.Path",
+      "java.lang.Enum",
+      "java.net.URI",
+      "!*"));
+
     public PaimonWorkDeserializer() {
       super(PaimonWork.class);
     }
@@ -92,6 +111,7 @@ public class PaimonWork {
 
       byte[] decoded = Base64.getDecoder().decode(splitString);
       try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(decoded))) {
+        ois.setObjectInputFilter(SPLIT_FILTER);
         Object split = ois.readObject();
         if (!(split instanceof Split)) {
           throw UserException.dataReadError()
