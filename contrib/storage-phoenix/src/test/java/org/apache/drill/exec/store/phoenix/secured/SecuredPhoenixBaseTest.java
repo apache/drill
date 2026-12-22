@@ -115,6 +115,10 @@ public abstract class SecuredPhoenixBaseTest extends ClusterTest {
         .configProperty(ExecConstants.USER_AUTHENTICATOR_IMPL, UserAuthenticatorTestImpl.TYPE)
         .configNonStringProperty(ExecConstants.AUTHENTICATION_MECHANISMS, Lists.newArrayList("kerberos"))
         .configProperty(ExecConstants.IMPERSONATION_ENABLED, true)
+        // testSerDe submits a physical plan, which requires admin rights. The tests check
+        // Phoenix-side permissions, so all three users are Drill admins.
+        .configProperty(ExecConstants.bootDefaultFor(ExecConstants.ADMIN_USERS_KEY),
+            String.join(",", user1.getKey(), user2.getKey(), user3.getKey()))
         .configProperty(ExecConstants.BIT_AUTHENTICATION_ENABLED, true)
         .configProperty(ExecConstants.BIT_AUTHENTICATION_MECHANISM, "kerberos")
         .configProperty(ExecConstants.USE_LOGIN_PRINCIPAL, true)
