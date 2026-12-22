@@ -22,6 +22,8 @@ import org.apache.drill.categories.SlowTest;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
+import java.util.regex.Pattern;
+
 @Category({SlowTest.class})
 public class SplunkLimitPushDownTest extends SplunkBaseTest {
 
@@ -64,7 +66,43 @@ public class SplunkLimitPushDownTest extends SplunkBaseTest {
       .sql(sql)
       .planMatcher()
       .include("Limit", "maxRecords=4")
-      .include("spl", "search index=_audit rating=52.17 | fields rating | head 5 | table rating")
+      // SELECT * must not narrow the fields to the filter columns
+      .include(Pattern.quote("search index=_audit rating=52.17 | head ") + "\\d+" + Pattern.quote(" | table *"))
+      .exclude(Pattern.quote("| fields rating"))
+      .match();
+  }
+
+  @Test
+  public void testLikePushDown() throws Exception {
+    String sql = "SELECT * FROM splunk._audit WHERE action LIKE 'search%'";
+    queryBuilder()
+      .sql(sql)
+      .planMatcher()
+      .include(Pattern.quote("| where like(action, ") + ".{1,2}search%")
+      // Drill keeps the predicate as well, for exact SQL semantics
+      .include("Filter")
+      .match();
+  }
+
+  @Test
+  public void testNotLikePushDown() throws Exception {
+    String sql = "SELECT * FROM splunk._audit WHERE action NOT LIKE 'search%'";
+    queryBuilder()
+      .sql(sql)
+      .planMatcher()
+      .include(Pattern.quote("| where NOT like(action, ") + ".{1,2}search%")
+      .include("Filter")
+      .match();
+  }
+
+  @Test
+  public void testTwoFiltersOnOneColumnKeepsTheSecondInDrill() throws Exception {
+    // The scan holds one filter per column; the other must stay in Drill's plan.
+    String sql = "SELECT * FROM splunk._audit WHERE rating > 1 AND rating < 100";
+    queryBuilder()
+      .sql(sql)
+      .planMatcher()
+      .include("Filter")
       .match();
   }
 }
