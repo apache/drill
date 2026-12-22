@@ -18,12 +18,19 @@
 package org.apache.drill.exec.store.hive.readers.filter;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
 import org.apache.commons.codec.binary.Base64;
+import org.apache.hadoop.hive.ql.io.sarg.ExpressionTree;
+import org.apache.hadoop.hive.ql.io.sarg.PredicateLeaf;
 import org.apache.hadoop.hive.ql.io.sarg.SearchArgument;
 import org.apache.hadoop.hive.ql.io.sarg.SearchArgumentImpl;
 import org.apache.hive.com.esotericsoftware.kryo.Kryo;
 import org.apache.hive.com.esotericsoftware.kryo.io.Input;
 import org.apache.hive.com.esotericsoftware.kryo.io.Output;
+
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Primary interface for <a href="http://en.wikipedia.org/wiki/Sargable">
  *   SearchArgument</a>, which are the subset of predicates
@@ -36,10 +43,17 @@ import org.apache.hive.com.esotericsoftware.kryo.io.Output;
  */
 public class HiveFilter {
 
+  /**
+   * Classes a search argument consists of. The classes of its literals are not here, {@link PredicateLeaf.Type} lists them.
+   */
+  private static final List<Class<?>> SEARCH_ARGUMENT_CLASSES = ImmutableList.of(
+      SearchArgumentImpl.class, SearchArgumentImpl.PredicateLeafImpl.class,
+      PredicateLeaf.Operator.class, PredicateLeaf.Type.class,
+      ExpressionTree.class, ExpressionTree.Operator.class,
+      SearchArgument.TruthValue.class, ArrayList.class,
+      byte[].class, long[].class); // buffers of HiveDecimalWritable
+
   private final SearchArgument searchArgument;
-  private final static ThreadLocal<Kryo> kryo = new ThreadLocal<Kryo>() {
-     protected Kryo initialValue() { return new Kryo(); }
-  };
 
   public HiveFilter(SearchArgument searchArgument) {
     this.searchArgument = searchArgument;
@@ -58,7 +72,15 @@ public class HiveFilter {
   }
 
   private static SearchArgument create(byte[] kryoBytes) {
-    return kryo.get().readObject(new Input(kryoBytes), SearchArgumentImpl.class);
+    // The bytes may come from a query, so objects of any other class must not be created.
+    // Such a Kryo cannot be reused: it doesn't reset the class names it has read when registration is required.
+    Kryo kryo = new Kryo();
+    kryo.setRegistrationRequired(true);
+    SEARCH_ARGUMENT_CLASSES.forEach(kryo::register);
+    for (PredicateLeaf.Type type : PredicateLeaf.Type.values()) {
+      kryo.register(type.getValueClass());
+    }
+    return kryo.readObject(new Input(kryoBytes), SearchArgumentImpl.class);
   }
 
   public SearchArgument getSearchArgument() {

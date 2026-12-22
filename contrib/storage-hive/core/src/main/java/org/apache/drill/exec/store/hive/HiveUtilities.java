@@ -23,6 +23,8 @@ import org.apache.drill.exec.planner.types.HiveToRelDataTypeConverter;
 import org.apache.drill.exec.record.metadata.ColumnMetadata;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableList;
+import hive.org.apache.parquet.hadoop.ParquetInputFormat;
 import io.netty.buffer.DrillBuf;
 import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.drill.common.exceptions.DrillRuntimeException;
@@ -39,6 +41,7 @@ import org.apache.drill.exec.expr.holders.Decimal9Holder;
 import org.apache.drill.exec.planner.logical.DrillScanRel;
 import org.apache.drill.exec.planner.physical.PlannerSettings;
 import org.apache.drill.exec.server.options.OptionSet;
+import org.apache.drill.exec.store.hive.readers.filter.HiveFilter;
 import org.apache.drill.exec.util.DecimalUtility;
 import org.apache.drill.exec.vector.NullableBigIntVector;
 import org.apache.drill.exec.vector.NullableBitVector;
@@ -57,6 +60,7 @@ import org.apache.drill.exec.vector.NullableVarDecimalVector;
 import org.apache.drill.exec.vector.ValueVector;
 import org.apache.drill.exec.work.ExecErrorConstants;
 
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.common.type.HiveDecimal;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.Partition;
@@ -65,11 +69,13 @@ import org.apache.hadoop.hive.metastore.api.Table;
 import org.apache.hadoop.hive.ql.exec.Utilities;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.ql.io.AcidUtils;
+import org.apache.hadoop.hive.ql.io.FlatFileInputFormat;
 import org.apache.hadoop.hive.ql.io.IOConstants;
 import org.apache.hadoop.hive.ql.metadata.HiveException;
 import org.apache.hadoop.hive.ql.metadata.HiveStorageHandler;
 import org.apache.hadoop.hive.ql.metadata.HiveUtils;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.hive.serde.serdeConstants;
 import org.apache.hadoop.hive.serde2.objectinspector.ObjectInspector.Category;
 import org.apache.hadoop.hive.serde2.objectinspector.PrimitiveObjectInspector.PrimitiveCategory;
@@ -96,10 +102,23 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Collectors;
 
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.IO_SERIALIZATIONS_KEY;
 import static org.apache.hadoop.hive.metastore.api.hive_metastoreConstants.META_TABLE_STORAGE;
+import static org.apache.hadoop.hive.ql.io.sarg.ConvertAstToSearchArg.SARG_PUSHDOWN;
 
 public class HiveUtilities {
   private static final Logger logger = LoggerFactory.getLogger(HiveUtilities.class);
+
+  /**
+   * Properties which make Hive or Parquet restore objects of any class, from the value of the property or,
+   * for the last one, from a file. Drill doesn't use them.
+   */
+  private static final List<String> SERIALIZED_OBJECT_PROPERTIES = ImmutableList.of(
+      TableScanDesc.FILTER_EXPR_CONF_STR,
+      TableScanDesc.FILTER_OBJECT_CONF_STR,
+      HiveConf.ConfVars.PLAN.varname,
+      ParquetInputFormat.FILTER_PREDICATE,
+      FlatFileInputFormat.SerializationImplKey);
 
   /**
    * Partition value is received in string format. Convert it into appropriate object based on the type.
@@ -455,8 +474,34 @@ public class HiveUtilities {
    * @param properties New config properties
    */
   public static void addConfToJob(final JobConf job, final Properties properties) {
-    for (Object obj : properties.keySet()) {
-      job.set((String) obj, (String) properties.get(obj));
+    setProperties(job, properties);
+  }
+
+  /**
+   * Sets properties which may come from a query, a query plan or table metadata.
+   * They must not make Hive, Hadoop or Parquet restore objects of any class.
+   *
+   * @param conf configuration which will be passed to Hive
+   * @param properties properties to set
+   */
+  private static void setProperties(Configuration conf, Map<?, ?> properties) {
+    String serializations = conf.get(IO_SERIALIZATIONS_KEY);
+    properties.forEach((name, value) -> conf.set((String) name, (String) value));
+
+    // Configuration may change names and values, so its content is checked and not the given properties
+    SERIALIZED_OBJECT_PROPERTIES.forEach(conf::unset);
+
+    // Classes for restoring objects from sequence files, may be defined only in configuration files of the Drillbit
+    if (serializations == null) {
+      conf.unset(IO_SERIALIZATIONS_KEY);
+    } else {
+      conf.set(IO_SERIALIZATIONS_KEY, serializations);
+    }
+
+    // Drill passes its pushed down filter in this property, in a query plan too
+    String searchArgument = conf.get(SARG_PUSHDOWN);
+    if (searchArgument != null) {
+      conf.set(SARG_PUSHDOWN, new HiveFilter(HiveFilter.create(searchArgument)).getSearchArgumentString());
     }
   }
 
@@ -729,7 +774,7 @@ public class HiveUtilities {
   public static HiveConf generateHiveConf(Map<String, String> properties) {
     logger.trace("Override HiveConf with the following properties {}", properties);
     HiveConf hiveConf = new HiveConf();
-    properties.forEach(hiveConf::set);
+    setProperties(hiveConf, properties);
     return hiveConf;
   }
 
@@ -744,8 +789,7 @@ public class HiveUtilities {
     Properties changedProperties = hiveConf.getChangedProperties();
     changedProperties.putAll(properties);
     HiveConf newHiveConf = new HiveConf();
-    changedProperties.stringPropertyNames()
-        .forEach(name -> newHiveConf.set(name, changedProperties.getProperty(name)));
+    setProperties(newHiveConf, changedProperties);
     return newHiveConf;
   }
 
