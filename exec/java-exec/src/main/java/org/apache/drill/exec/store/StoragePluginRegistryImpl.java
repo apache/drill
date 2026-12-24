@@ -693,7 +693,22 @@ public class StoragePluginRegistryImpl implements StoragePluginRegistry {
     }
 
     // No named plugin matches the desired configuration, let's create an
-    // ephemeral storage plugin (or get one from the cache)
+    // ephemeral storage plugin (or get one from the cache).
+    //
+    // Note that this deliberately accepts a configuration which is neither
+    // stored nor enabled: a plan may name a plugin whose config has since
+    // changed, or which has been disabled or removed while the query runs,
+    // and the ephemeral store exists so that such a query can still complete.
+    // An isEnabled() check here would break that.
+    //
+    // This is safe only as long as every configuration reaching this method
+    // originates inside Drill: from a stored plugin, from a table function
+    // derived from one, or from a plan this cluster's Foreman produced. A
+    // client-supplied configuration must not reach it, which is why Foreman
+    // restricts plan submission to administrators. See
+    // Foreman.checkPlanSubmissionPrivileges() and
+    // TestPlanSubmissionAuthEnabled. Relaxing that restriction would let a
+    // client configure a storage plugin, which is an administrative operation.
     try {
       return ephemeralPlugins.get(config).plugin();
     } catch (ExecutionException e) {
