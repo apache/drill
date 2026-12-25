@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -92,7 +93,7 @@ public class ClassCompilerSelector {
     public void validate(final OptionValue v, final OptionMetaData metaData, final OptionSet manager) {
       super.validate(v, metaData, manager);
       try {
-        CompilerPolicy.valueOf(v.string_val.toUpperCase());
+        CompilerPolicy.valueOf(v.string_val.toUpperCase(Locale.ROOT));
       } catch (IllegalArgumentException e) {
         throw UserException.validationError()
             .message("Invalid value '%s' specified for option '%s'. Valid values are %s.",
