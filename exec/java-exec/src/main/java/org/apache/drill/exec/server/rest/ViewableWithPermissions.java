@@ -87,6 +87,7 @@ public class ViewableWithPermissions extends Viewable {
         .put("showOptions", isAdmin)
         .put("showThreads", isAdmin)
         .put("showLogs", isAdmin)
+        .put("showPlanQueryTypes", isAdmin)
         .put("showLogin", authEnabled && showControls && !isUserLoggedIn)
         .put("showLogout", authEnabled && showControls && isUserLoggedIn)
         .put("loggedInUserName", authEnabled && showControls &&

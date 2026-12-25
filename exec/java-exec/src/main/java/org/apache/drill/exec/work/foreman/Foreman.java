@@ -48,6 +48,7 @@ import org.apache.drill.exec.proto.GeneralRPCProtos.Ack;
 import org.apache.drill.exec.proto.UserBitShared.QueryId;
 import org.apache.drill.exec.proto.UserBitShared.QueryResult;
 import org.apache.drill.exec.proto.UserBitShared.QueryResult.QueryState;
+import org.apache.drill.exec.proto.UserBitShared.QueryType;
 import org.apache.drill.exec.proto.UserProtos.PreparedStatementHandle;
 import org.apache.drill.exec.proto.UserProtos.RunQuery;
 import org.apache.drill.exec.proto.helper.QueryIdHelper;
@@ -57,8 +58,10 @@ import org.apache.drill.exec.rpc.UserClientConnection;
 import org.apache.drill.exec.server.DrillbitContext;
 import org.apache.drill.exec.server.FailureUtils;
 import org.apache.drill.exec.server.options.OptionSet;
+import org.apache.drill.exec.server.options.QueryOptionManager;
 import org.apache.drill.exec.testing.ControlsInjector;
 import org.apache.drill.exec.testing.ControlsInjectorFactory;
+import org.apache.drill.exec.util.ImpersonationUtil;
 import org.apache.drill.exec.util.Pointer;
 import org.apache.drill.exec.work.QueryWorkUnit;
 import org.apache.drill.exec.work.WorkManager.WorkerBee;
@@ -257,6 +260,8 @@ public class Foreman implements Runnable {
       queryStateProcessor.moveToState(QueryState.PLANNING, null);
       injector.injectChecked(queryContext.getExecutionControls(), "run-try-beginning", ForemanException.class);
 
+      checkPlanSubmissionAllowed(queryRequest.getType());
+
       // convert a run query request into action
       switch (queryRequest.getType()) {
       case LOGICAL:
@@ -337,6 +342,29 @@ public class Foreman implements Runnable {
       return ProfileOption.SYNC;
     } else {
       return ProfileOption.ASYNC;
+    }
+  }
+
+  /**
+   * With user authentication enabled, only admin users may submit logical plans,
+   * physical plans or plan fragments directly. Drillbits send fragments to each
+   * other over the control channel rather than as queries, so this does not affect
+   * communication between drillbits.
+   */
+  private void checkPlanSubmissionAllowed(QueryType type) {
+    if (type != QueryType.LOGICAL && type != QueryType.PHYSICAL && type != QueryType.EXECUTION) {
+      return;
+    }
+    if (!queryContext.isUserAuthenticationEnabled()) {
+      return;
+    }
+    QueryOptionManager options = queryContext.getOptions();
+    if (!ImpersonationUtil.hasAdminPrivileges(queryContext.getQueryUserName(),
+        ExecConstants.ADMIN_USERS_VALIDATOR.getAdminUsers(options),
+        ExecConstants.ADMIN_USER_GROUPS_VALIDATOR.getAdminUserGroups(options))) {
+      throw UserException.permissionError()
+          .message("Only admin users can submit %s plans.", type.name().toLowerCase())
+          .build(logger);
     }
   }
 
