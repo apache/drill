@@ -42,6 +42,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -365,7 +366,7 @@ public class LogFormatPlugin extends EasyFormatPlugin<LogFormatConfig> {
       // No type name. VARCHAR is a safe guess
       type = MinorType.VARCHAR;
     } else {
-      type = MinorType.valueOf(typeName.toUpperCase());
+      type = MinorType.valueOf(typeName.toUpperCase(Locale.ROOT));
     }
 
     // Verify supported types
